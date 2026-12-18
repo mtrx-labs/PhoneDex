@@ -52,8 +52,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.phonedex.agent.core.ConfirmationRequestDto
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 fun stateColor(state: String): Color = when (state) {
     "listening", "wake_listening" -> PhoneDexColors.MintAccent
@@ -68,12 +70,13 @@ fun stateColor(state: String): Color = when (state) {
 @Composable
 fun LiveAgentOrb(
     sessionState: String,
-    micLevel: Float,
+    micLevel: StateFlow<Float>,
     isSpeaking: Boolean,
     onPrimaryTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeColor = stateColor(sessionState)
+    // Decorative pulse animation is time-based and independent of microphone telemetry.
     val transition = rememberInfiniteTransition(label = "orb")
     val pulse by transition.animateFloat(
         initialValue = 0.92f,
@@ -84,7 +87,10 @@ fun LiveAgentOrb(
         ),
         label = "pulse"
     )
-    val dynamicBoost = 1f + (micLevel * 0.25f) + if (isSpeaking) 0.08f else 0f
+    // Lifecycle-aware, smoothed + throttled mic telemetry (~10 Hz). Only this orb
+    // recomposes on level changes; the rest of the UI tree is untouched.
+    val level by micLevel.collectAsStateWithLifecycle()
+    val dynamicBoost = 1f + (level * 0.25f) + if (isSpeaking) 0.08f else 0f
 
     Box(
         contentAlignment = Alignment.Center,

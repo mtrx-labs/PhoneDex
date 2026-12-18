@@ -9,18 +9,23 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.phonedex.agent.BuildConfig
 import com.phonedex.agent.ui.MainUiState
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun DiagnosticsScreen(
     state: MainUiState,
+    micLevel: StateFlow<Float>,
     onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
+    val level by micLevel.collectAsStateWithLifecycle()
     val caps = state.capabilities
     val session = state.session
     val summary = session.screenSummary
@@ -48,7 +53,7 @@ fun DiagnosticsScreen(
             InfoRow("Connection", session.connectionState.name)
             InfoRow("Microphone", if (session.isMuted) "Muted" else "Active")
             InfoRow("Agent speaking", if (session.isAgentSpeaking) "Yes" else "No")
-            InfoRow("Mic level", "%.2f".format(session.micLevel))
+            InfoRow("Mic level", "%.2f".format(level))
             InfoRow(
                 "Wake word",
                 when {
@@ -91,7 +96,7 @@ fun DiagnosticsScreen(
                 InfoRow("Foreground app", summary.foregroundApp)
                 InfoRow("Activity", summary.foregroundActivity ?: "—")
                 InfoRow("Window title", summary.windowTitle ?: "—")
-                InfoRow("Screen version", summary.screenVersion.toString())
+                InfoRow("Screen observation revision", summary.screenVersion.toString())
                 InfoRow("Elements", summary.elements.size.toString())
                 InfoRow("Dimensions", summary.dimensions)
                 InfoRow("Keyboard visible", yesNo(summary.keyboardVisible))

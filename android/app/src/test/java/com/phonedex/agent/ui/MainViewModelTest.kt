@@ -32,6 +32,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -70,6 +71,8 @@ class MainViewModelTest {
         notificationsGranted = true,
         mediaProjectionActive = true
     )
+    // Dedicated microphone telemetry flow (kept out of MainUiState).
+    private val micLevelFlow = MutableStateFlow(0f)
 
     @Before
     fun setUp() {
@@ -81,6 +84,7 @@ class MainViewModelTest {
         historyRepository = mockk(relaxed = true)
 
         every { orchestrator.sessionSnapshot } returns sessionFlow
+        every { orchestrator.micLevel } returns micLevelFlow
         every { overlayController.uiModel } returns overlayFlow
         every { permissionManager.snapshot() } returns capabilitiesFlow
         every { settingsRepository.apiKey } returns apiKeyFlow
@@ -224,5 +228,48 @@ class MainViewModelTest {
         advanceUntilIdle()
         coVerify { historyRepository.clearConversations() }
         coVerify { historyRepository.clearExecutions() }
+    }
+
+    // ---- Microphone telemetry decoupled from MainUiState (#1) ----
+
+    @Test
+    fun `mic level changes do not emit new MainUiState`() = runTest(dispatcher) {
+        backgroundScope.launch { viewModel.uiState.collect { } }
+        advanceUntilIdle()
+        val before = viewModel.uiState.value
+
+        // Push many mic levels; none may produce a new MainUiState.
+        repeat(50) { micLevelFlow.value = it.toFloat() / 100f }
+        advanceUntilIdle()
+
+        assertEquals(before, viewModel.uiState.value)
+        // The dedicated flow itself reflects the value.
+        assertEquals(0.49f, viewModel.micLevel.value, 0.001f)
+    }
+
+    @Test
+    fun `mic level is exposed separately and is not part of ui state`() = runTest(dispatcher) {
+        backgroundScope.launch { viewModel.uiState.collect { } }
+        advanceUntilIdle()
+        micLevelFlow.value = 0.75f
+        advanceUntilIdle()
+        assertEquals(0.75f, viewModel.micLevel.value, 0.001f)
+        // micLevel is not a member of LiveSessionSnapshot (asserted at compile time via
+        // the data class definition); the UI state must not carry it either.
+        assertFalse(viewModel.uiState.value.session.toString().contains("micLevel"))
+    }
+
+    // ---- Critical session state changes remain immediate (#8) ----
+
+    @Test
+    fun `critical session error updates ui state immediately`() = runTest(dispatcher) {
+        backgroundScope.launch { viewModel.uiState.collect { } }
+        advanceUntilIdle()
+
+        sessionFlow.value = LiveSessionSnapshot(sessionState = "error", lastError = "boom")
+        advanceUntilIdle()
+
+        assertEquals("error", viewModel.uiState.value.session.sessionState)
+        assertEquals("boom", viewModel.uiState.value.session.lastError)
     }
 }

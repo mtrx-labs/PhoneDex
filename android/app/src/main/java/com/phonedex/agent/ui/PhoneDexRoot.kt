@@ -118,6 +118,7 @@ fun PhoneDexRoot(
             composable(Routes.HOME) {
                 HomeScreen(
                     state = state,
+                    micLevel = viewModel.micLevel,
                     onOpenLive = { navController.navigate(Routes.LIVE) { launchSingleTop = true } },
                     onStartLiveSession = {
                         viewModel.startLiveSession(withVoice = true)
@@ -132,6 +133,7 @@ fun PhoneDexRoot(
             composable(Routes.LIVE) {
                 LiveSessionScreen(
                     state = state,
+                    micLevel = viewModel.micLevel,
                     onStartLiveSession = { viewModel.startLiveSession(withVoice = true) },
                     onStopSession = { viewModel.stopSession() },
                     onPauseSession = { viewModel.pauseSession() },
@@ -224,6 +226,7 @@ fun PhoneDexRoot(
             composable(Routes.DIAGNOSTICS) {
                 DiagnosticsScreen(
                     state = state,
+                    micLevel = viewModel.micLevel,
                     onRefresh = { viewModel.refreshCapabilities() },
                     onBack = { navController.popBackStack() }
                 )

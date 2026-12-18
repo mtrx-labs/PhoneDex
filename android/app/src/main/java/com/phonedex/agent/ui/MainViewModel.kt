@@ -117,6 +117,12 @@ class MainViewModel @Inject constructor(
         orchestrator.respondToApproval(requestId, approved)
     fun answerClarification(option: String) = orchestrator.answerClarification(option)
 
+    /**
+     * Smoothed, UI-throttled microphone level (~10 Hz) for visualization only.
+     * Kept out of [MainUiState] so mic chunks do not recompose the whole UI tree.
+     */
+    val micLevel: StateFlow<Float> = orchestrator.micLevel
+
     fun openAccessibilitySettings() = permissionManager.openAccessibilitySettings()
     fun openOverlaySettings() = permissionManager.openOverlaySettings()
     fun openDndPolicySettings() = permissionManager.openDndPolicySettings()

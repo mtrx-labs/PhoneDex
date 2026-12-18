@@ -78,13 +78,37 @@ data class LiveSessionSnapshot(
     val transcripts: List<TranscriptMessage> = emptyList(),
     val recentAudits: List<AuditEntryDto> = emptyList(),
     val isMuted: Boolean = false,
-    val micLevel: Float = 0f,
     val isAgentSpeaking: Boolean = false,
     val lastError: String? = null,
     val voiceInputEnabled: Boolean = false,
     val voiceOutputEnabled: Boolean = false,
     val micOwner: String = MicrophoneOwner.NONE.name
 )
+
+/**
+ * Lightweight attack/release envelope smoother for microphone level visualization.
+ * Attack rises quickly toward loud samples; release decays slowly so the meter does
+ * not flicker between 40 ms capture chunks.
+ */
+private class AttackReleaseFilter(
+    private val attackCoefficient: Float,
+    private val releaseCoefficient: Float
+) {
+    private var smoothed = 0f
+
+    fun process(sample: Float): Float {
+        smoothed = if (sample > smoothed) {
+            smoothed + (sample - smoothed) * attackCoefficient
+        } else {
+            smoothed + (sample - smoothed) * releaseCoefficient
+        }
+        return smoothed.coerceIn(0f, 1f)
+    }
+
+    fun reset() {
+        smoothed = 0f
+    }
+}
 
 /**
  * Central coordinator connecting Rust Core, Gemini Live API, Sherpa-ONNX Wake Word,
@@ -122,6 +146,11 @@ class AgentOrchestrator @Inject constructor(
     private var lastContextPushMs = 0L
     private var lastVisualScreenVersion = -1L
 
+    // Microphone UI telemetry is throttled to ~10 Hz (100 ms) independent of the 40 ms
+    // audio capture chunk rate. PCM delivery and Gemini upload are never touched.
+    @Volatile
+    private var lastMicUiEmitMs = 0L
+
     @Volatile
     private var sessionConfig: LiveSessionConfig? = null
     @Volatile
@@ -133,6 +162,15 @@ class AgentOrchestrator @Inject constructor(
     private val pendingToolCallIds = ConcurrentHashMap.newKeySet<String>()
 
     private val toolCallQueue = Channel<QueuedToolCall>(capacity = Channel.UNLIMITED)
+
+    private val micFilter = AttackReleaseFilter(attackCoefficient = 0.85f, releaseCoefficient = 0.25f)
+
+    private val _micLevel = MutableStateFlow(0f)
+    /**
+     * Smoothed, UI-throttled microphone level (~10 Hz) for visualization only.
+     * Audio capture and PCM/Gemini upload are unaffected by this flow.
+     */
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
     init {
         rustBridge.ensureInitialized()
@@ -171,8 +209,26 @@ class AgentOrchestrator @Inject constructor(
 
     private fun observeAudioState() {
         appScope.launch {
-            audioEngine.micLevel.collect { lvl ->
-                _sessionState.value = _sessionState.value.copy(micLevel = lvl)
+            audioEngine.micLevel.collect { raw ->
+                // Guard: once capture stops, never resurrect a stale level; the
+                // isCapturing collector below drives the display to zero.
+                if (!audioEngine.isCapturing.value) return@collect
+                // Smooth every capture chunk, but only push to UI telemetry at ~10 Hz
+                // so the Compose UI is not recomposed on every 40 ms audio chunk.
+                val smoothed = micFilter.process(raw)
+                val now = System.currentTimeMillis()
+                if (now - lastMicUiEmitMs >= MIC_UI_INTERVAL_MS) {
+                    _micLevel.value = smoothed
+                    lastMicUiEmitMs = now
+                }
+            }
+        }
+        appScope.launch {
+            audioEngine.isCapturing.collect { capturing ->
+                if (!capturing) {
+                    micFilter.reset()
+                    _micLevel.value = 0f
+                }
             }
         }
         appScope.launch {
@@ -814,12 +870,27 @@ class AgentOrchestrator @Inject constructor(
         }
     }
 
+    /**
+     * The floating overlay is NOT updated for every partial token: that would emit a new
+     * [OverlayUiModel] and recombine [MainUiState] on every word. Partial overlay content
+     * is rate-limited; finals always sync so the visible transcript never goes stale.
+     */
+    private var lastOverlayTranscript = ""
+    private var lastOverlaySyncMs = 0L
+
     private fun appendTranscript(speaker: String, text: String, isFinal: Boolean) {
         val current = _sessionState.value.transcripts.toMutableList()
         val last = current.lastOrNull()
         if (last != null && last.speaker == speaker && !last.isFinal) {
+            val newText = if (isFinal) text else "${last.text}$text"
+            // No-op when the effective transcript content is unchanged: avoid emitting
+            // a new snapshot (and a full MainUiState recombination) for redundant events.
+            // A duplicate partial is not a material overlay change either, so skip it.
+            if (newText == last.text && isFinal == last.isFinal) {
+                return
+            }
             current[current.lastIndex] = last.copy(
-                text = if (isFinal) text else "${last.text}$text",
+                text = newText,
                 isFinal = isFinal,
                 timestampMs = System.currentTimeMillis()
             )
@@ -834,8 +905,25 @@ class AgentOrchestrator @Inject constructor(
                 )
             )
         }
-        _sessionState.value = _sessionState.value.copy(transcripts = current.takeLast(60))
-        syncOverlay()
+        val bounded = current.takeLast(60)
+        if (bounded != _sessionState.value.transcripts) {
+            _sessionState.value = _sessionState.value.copy(transcripts = bounded)
+        }
+        // Compare/sync the full active transcript text so overlay state stays consistent
+        // with what the chat list shows (not just the incremental token chunk).
+        maybeSyncOverlay(isFinal, bounded.lastOrNull()?.text.orEmpty())
+    }
+
+    private fun maybeSyncOverlay(isFinal: Boolean, transcriptText: String) {
+        val now = System.currentTimeMillis()
+        val changed = transcriptText != lastOverlayTranscript
+        if (!changed) return
+        val rateLimited = !isFinal && (now - lastOverlaySyncMs) < OVERLAY_PARTIAL_MIN_INTERVAL_MS
+        if (isFinal || !rateLimited) {
+            lastOverlayTranscript = transcriptText
+            lastOverlaySyncMs = now
+            syncOverlay()
+        }
     }
 
     private fun syncOverlay() {
@@ -856,5 +944,10 @@ class AgentOrchestrator @Inject constructor(
 
     companion object {
         private const val TAG = "AgentOrchestrator"
+        // Microphone UI telemetry is throttled to ~10 Hz independent of the 40 ms
+        // audio capture chunk rate. PCM delivery and Gemini upload are never touched.
+        private const val MIC_UI_INTERVAL_MS = 100L
+        // Partial transcript overlay updates are rate-limited; finals always sync.
+        private const val OVERLAY_PARTIAL_MIN_INTERVAL_MS = 400L
     }
 }

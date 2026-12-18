@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,9 +39,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,17 +51,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.phonedex.agent.gemini.ConnectionState
 import com.phonedex.agent.ui.MainUiState
 import com.phonedex.agent.ui.components.ApprovalPromptCard
 import com.phonedex.agent.ui.components.InAppFloatingCapsule
 import com.phonedex.agent.ui.components.LiveAgentOrb
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveSessionScreen(
     state: MainUiState,
+    micLevel: StateFlow<Float>,
     onStartLiveSession: () -> Unit,
     onStopSession: () -> Unit,
     onPauseSession: () -> Unit,
@@ -97,7 +103,7 @@ fun LiveSessionScreen(
                 )
                 Text(
                     text = session.screenSummary?.let {
-                        "${it.foregroundApp} • v${it.screenVersion} • ${it.elements.size} nodes"
+                        "${it.foregroundApp} • ${it.elements.size} nodes"
                     } ?: if (state.capabilities.accessibilityEnabled) {
                         "Accessibility active — waiting for screen snapshot"
                     } else {
@@ -208,7 +214,7 @@ fun LiveSessionScreen(
         ) {
             LiveAgentOrb(
                 sessionState = session.sessionState,
-                micLevel = session.micLevel,
+                micLevel = micLevel,
                 isSpeaking = session.isAgentSpeaking,
                 onPrimaryTap = {
                     if (isLive) onStopSession() else onStartLiveSession()
@@ -326,8 +332,26 @@ fun LiveSessionScreen(
             }
         }
 
+        // Auto-scroll to the newest transcript only when the user is still at the
+        // bottom. A manual scroll away from the bottom suppresses the jump until the
+        // user returns to the bottom.
+        val listState = rememberLazyListState()
+        val transcriptCount = session.transcripts.size
+        val totalItems = transcriptCount + (if (session.currentPlan != null) 1 else 0)
+        val lastIndex = (totalItems - 1).coerceAtLeast(0)
+        val atBottom by snapshotFlow {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo.isNotEmpty() && info.visibleItemsInfo.last().index == info.totalItemsCount - 1
+        }.collectAsStateWithLifecycle()
+
+        LaunchedEffect(transcriptCount) {
+            if (transcriptCount == 0 || !atBottom) return@LaunchedEffect
+            listState.animateScrollToItem(lastIndex)
+        }
+
         // Rolling live transcript & plan steps
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
