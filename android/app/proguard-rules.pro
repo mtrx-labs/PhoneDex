@@ -1,0 +1,3 @@
+-keep class com.phonedex.agent.core.RustAgentBridge { *; }
+-keep class com.phonedex.agent.core.RustAgentBridge$* { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }

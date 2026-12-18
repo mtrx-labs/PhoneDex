@@ -1,0 +1,22 @@
+pub mod action_engine;
+pub mod agent;
+pub mod audit;
+pub mod conversation;
+pub mod errors;
+pub mod event_bus;
+pub mod perception;
+pub mod planner;
+pub mod policy;
+pub mod screen_model;
+pub mod session;
+pub mod task_engine;
+pub mod tool_registry;
+pub mod verification;
+
+pub use agent::PhoneDexAgent;
+pub use errors::{PhoneDexError, Result};
+pub use event_bus::AgentEvent;
+pub use policy::{PolicyDecision, SecurityPolicyConfig};
+pub use screen_model::{RawScreenSnapshot, ScreenState};
+pub use session::AgentSessionState;
+pub use task_engine::{HostBridge, ToolExecutionResponse};

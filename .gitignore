@@ -1,0 +1,51 @@
+# ---- Gradle / Android ----
+android/.gradle/
+android/build/
+android/app/build/
+android/.kotlin/
+android/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+captures/
+.cxx/
+
+# ---- Rust ----
+rust/target/
+/target/
+**/*.rs.bk
+
+# ---- IDE / editor metadata ----
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+*.swo
+*~
+
+# ---- OS generated ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Local secrets & environment ----
+*.env
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+GoogleService-Info.plist
+
+# ---- Local tooling metadata ----
+.freebuff/
+*.log
+
+# Release signing material
+android/keystore/

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PhoneDex</string>
+    <string name="accessibility_service_label">PhoneDex Screen Perception &amp; Control</string>
+    <string name="accessibility_service_description">Allows PhoneDex to perceive visible screen elements and execute user-directed UI interactions with real-time policy safeguards.</string>
+</resources>
