@@ -69,10 +69,67 @@ internal class MicLevelSmoother(
     }
 }
 
+/** Active output route for echo control, derived from Android's communication device. */
+internal enum class OutputRoute {
+    BUILTIN_SPEAKER,
+    BUILTIN_EARPIECE,
+    WIRED_HEADSET,
+    BLUETOOTH_COMM,
+    USB_HEADSET,
+    UNKNOWN;
+
+    /**
+     * True only for private/communication headsets where the microphone is acoustically
+     * isolated from agent playback and full-duplex barge-in is viable without AEC.
+     */
+    val isHeadsetIsolated: Boolean
+        get() = this == WIRED_HEADSET || this == BLUETOOTH_COMM || this == USB_HEADSET
+}
+
 /**
- * Decides whether captured microphone PCM should be replaced with silence to prevent
- * the agent's own loudspeaker output from looping back into Gemini Live as user speech.
- * External headsets/Bluetooth keep full-duplex barge-in active.
+ * Pure routing rules. API 31+ passes the active communication device type here; older
+ * platforms fall back to best-effort connected-device classification.
+ */
+internal object AudioRoutePolicy {
+    fun classify(deviceType: Int): OutputRoute = when (deviceType) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> OutputRoute.BUILTIN_SPEAKER
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> OutputRoute.BUILTIN_EARPIECE
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> OutputRoute.WIRED_HEADSET
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> OutputRoute.BLUETOOTH_COMM
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE -> OutputRoute.USB_HEADSET
+        else -> OutputRoute.UNKNOWN
+    }
+
+    /** Lower rank is preferred for communication routing. */
+    fun preferenceRank(deviceType: Int): Int? = when (classify(deviceType)) {
+        OutputRoute.WIRED_HEADSET -> 0
+        OutputRoute.BLUETOOTH_COMM -> 1
+        OutputRoute.USB_HEADSET -> 2
+        OutputRoute.BUILTIN_SPEAKER -> 3
+        else -> null
+    }
+
+    fun selectPreferredCommunicationDeviceType(availableTypes: List<Int>): Int? =
+        availableTypes
+            .mapNotNull { type -> preferenceRank(type)?.let { rank -> rank to type } }
+            .minWithOrNull(compareBy<Pair<Int, Int>> { it.first })
+            ?.second
+}
+
+/**
+ * Decides whether captured microphone PCM should be replaced with silence to avoid
+ * feeding the agent's own playback back into Gemini Live:
+ *
+ * - Private headsets (wired/Bluetooth communication/USB) always keep full-duplex open.
+ * - Built-in speaker output keeps full-duplex only when Android's hardware AEC effect is
+ *   actually available and enabled on the VOICE_COMMUNICATION recorder.
+ * - Without hardware AEC on speaker, mic PCM is discarded during playback and for the
+ *   echo tail as a safe fallback. In that fallback barge-in via microphone is unavailable
+ *   while agent speech is playing; the UI/orb interrupt controls remain available.
  */
 internal class SpeakerEchoGate(
     private val echoTailMs: Long = DEFAULT_ECHO_TAIL_MS
@@ -90,11 +147,17 @@ internal class SpeakerEchoGate(
 
     fun shouldSuppress(
         isPlaying: Boolean,
-        hasHeadsetOutput: Boolean,
+        outputRoute: OutputRoute,
+        hardwareAecActive: Boolean,
         nowMs: Long
     ): Boolean {
-        if (hasHeadsetOutput) return false
-        if (isPlaying) return true
+        if (outputRoute.isHeadsetIsolated) return false
+        if (isPlaying) {
+            // Speaker playback: without hardware echo cancellation, keep the mic closed
+            // to avoid self-echo loops. With hardware AEC active, keep full-duplex open.
+            return !hardwareAecActive
+        }
+        if (hardwareAecActive) return false
         val endedAt = lastPlaybackEndMs
         return endedAt >= 0L && (nowMs - endedAt) < echoTailMs
     }
@@ -106,9 +169,39 @@ internal class SpeakerEchoGate(
 }
 
 /**
+ * Single decision point used by the capture loop. Mute always wins; otherwise echo
+ * suppression depends on the active route and whether hardware AEC is actually enabled.
+ */
+internal class MicCapturePolicy(
+    private val echoGate: SpeakerEchoGate
+) {
+    fun shouldReplaceWithSilence(
+        isMuted: Boolean,
+        isPlaying: Boolean,
+        outputRoute: OutputRoute,
+        hardwareAecActive: Boolean,
+        nowMs: Long
+    ): Boolean {
+        if (isMuted) return true
+        return echoGate.shouldSuppress(
+            isPlaying = isPlaying,
+            outputRoute = outputRoute,
+            hardwareAecActive = hardwareAecActive,
+            nowMs = nowMs
+        )
+    }
+}
+
+/**
  * Full-duplex PCM audio engine:
  * - Captures 16 kHz 16-bit LE mono PCM with hardware AEC/NS when supported.
  * - Plays 24 kHz 16-bit LE mono PCM from Gemini Live with instant barge-in flush.
+ * - Routes API 31+ communication audio to the preferred active headset/speaker device.
+ *
+ * Unavoidable limitations: on API < 31 the active communication route cannot be read
+ * reliably, so connected-device classification is best-effort; on built-in speaker
+ * without a working hardware AEC, mic PCM is silenced during playback/tail, which means
+ * acoustic barge-in during agent speech is not available in that fallback.
  */
 @Singleton
 class PcmAudioEngine @Inject constructor(
@@ -119,7 +212,12 @@ class PcmAudioEngine @Inject constructor(
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var previousAudioMode: Int? = null
+    private var communicationDeviceSelected = false
     private val echoGate = SpeakerEchoGate()
+    private val micCapturePolicy = MicCapturePolicy(echoGate)
+
+    @Volatile
+    private var hardwareAecActive = false
 
     private fun enterCommunicationMode() {
         val am = audioManager ?: return
@@ -131,31 +229,64 @@ class PcmAudioEngine @Inject constructor(
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
             }
         }.onFailure { Log.w(TAG, "Unable to set MODE_IN_COMMUNICATION", it) }
+        applyCommunicationRoute(am)
+    }
+
+    private fun applyCommunicationRoute(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        runCatching {
+            val available = am.availableCommunicationDevices
+            val preferredType = AudioRoutePolicy.selectPreferredCommunicationDeviceType(
+                available.map { it.type }
+            ) ?: return@runCatching
+            val preferred = available.firstOrNull { it.type == preferredType } ?: return@runCatching
+            communicationDeviceSelected = am.setCommunicationDevice(preferred)
+            if (!communicationDeviceSelected) {
+                Log.w(
+                    TAG,
+                    "Unable to select communication device type ${preferred.type}; keeping default route"
+                )
+            }
+        }.onFailure { Log.w(TAG, "Unable to configure communication device", it) }
     }
 
     private fun exitCommunicationMode() {
         val am = audioManager ?: return
         val prev = previousAudioMode ?: return
         previousAudioMode = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && communicationDeviceSelected) {
+            runCatching { am.clearCommunicationDevice() }
+                .onFailure { Log.w(TAG, "Unable to clear communication device", it) }
+            communicationDeviceSelected = false
+        }
         runCatching { am.mode = prev }
     }
 
-    private fun hasHeadsetOutput(): Boolean {
-        val am = audioManager ?: return false
+    @Suppress("DEPRECATION")
+    private fun legacyOutputRoute(am: AudioManager): OutputRoute {
+        // Pre-31 fallback: the active communication route is not directly queryable.
+        // If speakerphone is off, trust only connected private headsets; otherwise treat
+        // the route as non-isolated so echo suppression stays conservative.
+        if (am.isSpeakerphoneOn) return OutputRoute.BUILTIN_SPEAKER
         val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
-            ?: return false
-        return outputs.any { dev ->
-            when (dev.type) {
-                AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                AudioDeviceInfo.TYPE_USB_HEADSET,
-                AudioDeviceInfo.TYPE_USB_DEVICE -> true
-                else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-            }
+            ?: return OutputRoute.UNKNOWN
+        for (dev in outputs) {
+            val route = AudioRoutePolicy.classify(dev.type)
+            if (route.isHeadsetIsolated) return route
         }
+        return OutputRoute.UNKNOWN
+    }
+
+    private fun currentOutputRoute(): OutputRoute {
+        val am = audioManager ?: return OutputRoute.UNKNOWN
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val active = runCatching { am.communicationDevice }.getOrNull()
+            if (active != null) return AudioRoutePolicy.classify(active.type)
+            // No readable communication device: conservatively treat as non-isolated.
+            // Hardware AEC can still keep full-duplex active; otherwise suppress playback.
+            return OutputRoute.UNKNOWN
+        }
+        return legacyOutputRoute(am)
     }
 
     private fun requestAudioFocus(): Boolean {
@@ -246,12 +377,26 @@ class PcmAudioEngine @Inject constructor(
             return false
         }
 
-        if (AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
-                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+        hardwareAecActive = false
+        if (runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)) {
+            val effect = runCatching {
+                AcousticEchoCanceler.create(recorder.audioSessionId)
             }.getOrNull()
+            if (effect != null) {
+                val enabled = runCatching {
+                    effect.enabled = true
+                    effect.enabled
+                }.getOrDefault(false)
+                if (enabled) {
+                    aec = effect
+                    hardwareAecActive = true
+                } else {
+                    runCatching { effect.release() }
+                    Log.w(TAG, "Hardware AEC could not be enabled; speaker playback will use mic fallback")
+                }
+            }
         }
-        if (NoiseSuppressor.isAvailable()) {
+        if (runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)) {
             noiseSuppressor = runCatching {
                 NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }.getOrNull()
@@ -269,12 +414,15 @@ class PcmAudioEngine @Inject constructor(
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     val nowMs = System.nanoTime() / 1_000_000L
-                    val suppressForEcho = echoGate.shouldSuppress(
+                    val isMuted = _isMuted.value
+                    val suppressForEcho = micCapturePolicy.shouldReplaceWithSilence(
+                        isMuted = isMuted,
                         isPlaying = _isPlaying.value,
-                        hasHeadsetOutput = hasHeadsetOutput(),
+                        outputRoute = if (isMuted) OutputRoute.UNKNOWN else currentOutputRoute(),
+                        hardwareAecActive = hardwareAecActive,
                         nowMs = nowMs
                     )
-                    if (_isMuted.value || suppressForEcho) {
+                    if (suppressForEcho) {
                         micLevelSmoother.reset()
                         _micLevel.value = 0f
                         onPcmChunk(silence)
@@ -293,6 +441,7 @@ class PcmAudioEngine @Inject constructor(
 
     fun stopCapture() {
         _isCapturing.value = false
+        hardwareAecActive = false
         micLevelSmoother.reset()
         _micLevel.value = 0f
         recordJob?.cancel()

@@ -55,10 +55,7 @@ impl RectBounds {
     }
 
     pub fn center(&self) -> (i32, i32) {
-        (
-            self.left + self.width() / 2,
-            self.top + self.height() / 2,
-        )
+        (self.left + self.width() / 2, self.top + self.height() / 2)
     }
 
     pub fn contains(&self, x: i32, y: i32) -> bool {
@@ -334,12 +331,24 @@ impl ScreenState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenChangeKind {
-    AppTransition { from: String, to: String },
-    ActivityChanged { from: Option<String>, to: Option<String> },
-    DialogAppeared { title: Option<String> },
+    AppTransition {
+        from: String,
+        to: String,
+    },
+    ActivityChanged {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    DialogAppeared {
+        title: Option<String>,
+    },
     DialogDismissed,
-    KeyboardToggled { visible: bool },
-    LoadingStateChanged { loading: bool },
+    KeyboardToggled {
+        visible: bool,
+    },
+    LoadingStateChanged {
+        loading: bool,
+    },
     HierarchyChanged,
     TextChanged,
     ScrollChanged,

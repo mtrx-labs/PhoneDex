@@ -76,7 +76,10 @@ fn snap(app: &str, nodes: Vec<AccessibilityNodeInput>) -> RawScreenSnapshot {
     }
 }
 
-fn ingest(app: &str, nodes: Vec<AccessibilityNodeInput>) -> phonedex_core::screen_model::ScreenState {
+fn ingest(
+    app: &str,
+    nodes: Vec<AccessibilityNodeInput>,
+) -> phonedex_core::screen_model::ScreenState {
     let mut p = phonedex_core::perception::PerceptionEngine::new();
     p.ingest_snapshot(snap(app, nodes)).state
 }
@@ -115,7 +118,9 @@ fn policy_denies_password_and_otp_entry_on_every_route() {
         rationale: "type password".into(),
     };
     match policy.evaluate(&call, Some(&screen), pw.as_ref()) {
-        PolicyDecision::Deny(v) => assert_eq!(v.category, ViolationCategory::CredentialOrOtpExtraction),
+        PolicyDecision::Deny(v) => {
+            assert_eq!(v.category, ViolationCategory::CredentialOrOtpExtraction)
+        }
         other => panic!("expected deny, got {other:?}"),
     }
 
@@ -278,7 +283,9 @@ fn policy_denies_financial_actions_even_for_generic_confirm_labels() {
         rationale: "Proceed".into(),
     };
     match policy.evaluate(&continue_call, Some(&bank_screen), cont.as_ref()) {
-        PolicyDecision::Deny(v) => assert_eq!(v.category, ViolationCategory::FinancialTransferOrPayment),
+        PolicyDecision::Deny(v) => {
+            assert_eq!(v.category, ViolationCategory::FinancialTransferOrPayment)
+        }
         other => panic!("expected financial deny, got {other:?}"),
     }
 
@@ -393,7 +400,13 @@ fn approval_is_bound_to_exact_call_args_target_screen_task_and_expiry() {
         rationale: "send message".into(),
     };
 
-    let req_id = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req_id = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => {
             assert_eq!(req.recipient.as_deref(), Some("Rahul"));
             assert_eq!(req.message_preview.as_deref(), Some("Hello"));
@@ -416,17 +429,36 @@ fn approval_is_bound_to_exact_call_args_target_screen_task_and_expiry() {
     };
     // Wrong args invalidates the token (and consumes it).
     let mut policy2 = PolicyEngine::new(SecurityPolicyConfig::default());
-    let req2 = match policy2.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req2 = match policy2.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy2.record_approval(&req2, true);
     assert!(policy2
-        .validate_approval(&req2, &modified, Some(&screen), send_el.as_ref(), "sess-1", "task-1")
+        .validate_approval(
+            &req2,
+            &modified,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-1",
+            "task-1"
+        )
         .is_err());
 
     // Wrong target invalidates.
-    let req3 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req3 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
@@ -436,60 +468,132 @@ fn approval_is_bound_to_exact_call_args_target_screen_task_and_expiry() {
         .is_err());
 
     // Wrong session/task invalidates.
-    let req4 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req4 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy.record_approval(&req4, true);
     assert!(policy
-        .validate_approval(&req4, &send, Some(&screen), send_el.as_ref(), "sess-2", "task-1")
+        .validate_approval(
+            &req4,
+            &send,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-2",
+            "task-1"
+        )
         .is_err());
 
-    let req5 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req5 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy.record_approval(&req5, true);
     assert!(policy
-        .validate_approval(&req5, &send, Some(&screen), send_el.as_ref(), "sess-1", "task-2")
+        .validate_approval(
+            &req5,
+            &send,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-1",
+            "task-2"
+        )
         .is_err());
 
     // Changed screen version invalidates.
     let mut changed = screen.clone();
     changed.screen_version = 2;
-    let req6 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req6 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy.record_approval(&req6, true);
     assert!(policy
-        .validate_approval(&req6, &send, Some(&changed), send_el.as_ref(), "sess-1", "task-1")
+        .validate_approval(
+            &req6,
+            &send,
+            Some(&changed),
+            send_el.as_ref(),
+            "sess-1",
+            "task-1"
+        )
         .is_err());
 
     // Expired approval is rejected.
     policy.set_approval_ttl(Duration::from_millis(30));
-    let req7 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req7 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy.record_approval(&req7, true);
     std::thread::sleep(Duration::from_millis(60));
     assert!(policy
-        .validate_approval(&req7, &send, Some(&screen), send_el.as_ref(), "sess-1", "task-1")
+        .validate_approval(
+            &req7,
+            &send,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-1",
+            "task-1"
+        )
         .is_err());
 
     // Exact match succeeds once and cannot be replayed.
     policy.set_approval_ttl(Duration::from_secs(30));
-    let req8 = match policy.evaluate_with_context(&send, Some(&screen), send_el.as_ref(), "sess-1", "task-1") {
+    let req8 = match policy.evaluate_with_context(
+        &send,
+        Some(&screen),
+        send_el.as_ref(),
+        "sess-1",
+        "task-1",
+    ) {
         PolicyDecision::RequireConfirmation(req) => req.request_id,
         _ => panic!(),
     };
     policy.record_approval(&req8, true);
     assert!(policy
-        .validate_approval(&req8, &send, Some(&screen), send_el.as_ref(), "sess-1", "task-1")
+        .validate_approval(
+            &req8,
+            &send,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-1",
+            "task-1"
+        )
         .is_ok());
     assert!(policy
-        .validate_approval(&req8, &send, Some(&screen), send_el.as_ref(), "sess-1", "task-1")
+        .validate_approval(
+            &req8,
+            &send,
+            Some(&screen),
+            send_el.as_ref(),
+            "sess-1",
+            "task-1"
+        )
         .is_err());
 }
 
@@ -607,9 +711,14 @@ impl HostBridge for TestHost {
                 error: None,
                 payload: json!({ "dnd_enabled": enabled }),
             }),
-            HostCommand::LaunchApp { app_name_or_package } => {
+            HostCommand::LaunchApp {
+                app_name_or_package,
+            } => {
                 if let Some(agent) = agent_opt {
-                    let app = if app_name_or_package.to_ascii_lowercase().contains("whatsapp") {
+                    let app = if app_name_or_package
+                        .to_ascii_lowercase()
+                        .contains("whatsapp")
+                    {
                         "com.whatsapp"
                     } else {
                         "com.other.app"
@@ -654,7 +763,8 @@ impl HostBridge for TestHost {
 #[tokio::test]
 async fn ui_mutations_are_serialized_and_do_not_race() {
     let host = Arc::new(TestHost::new(40));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("", 1000));
     let ver = agent.current_screen_summary().unwrap().screen_version;
@@ -684,7 +794,8 @@ async fn ui_mutations_are_serialized_and_do_not_race() {
 #[tokio::test]
 async fn duplicate_tool_call_ids_are_rejected() {
     let host = Arc::new(TestHost::new(100));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("", 1000));
 
@@ -706,7 +817,10 @@ async fn duplicate_tool_call_ids_are_rejected() {
         )
         .await;
     assert!(second.is_error);
-    assert!(second.result["error"].as_str().unwrap().contains("Duplicate"));
+    assert!(second.result["error"]
+        .as_str()
+        .unwrap()
+        .contains("Duplicate"));
     let _ = first.await.unwrap();
 }
 
@@ -734,7 +848,8 @@ async fn timeout_during_execution_returns_structured_error() {
 #[tokio::test]
 async fn interruption_discards_stale_results_and_prevents_old_task_effects() {
     let host = Arc::new(TestHost::new(80));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("Hello", 1000));
 
@@ -758,7 +873,8 @@ async fn interruption_discards_stale_results_and_prevents_old_task_effects() {
 #[tokio::test]
 async fn approval_invalidated_when_task_changes_and_on_interrupt() {
     let host = Arc::new(TestHost::new(1));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("Hello", 1000));
     agent.submit_user_instruction("send msg");
@@ -825,7 +941,8 @@ async fn stale_observation_marks_action_indeterminate_not_verified() {
 #[tokio::test]
 async fn messaging_tap_without_submission_evidence_is_indeterminate_not_success() {
     let host = Arc::new(TestHost::new(1));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("Hello", 1000));
     agent.submit_user_instruction("send msg");
@@ -854,7 +971,8 @@ async fn messaging_tap_without_submission_evidence_is_indeterminate_not_success(
 #[tokio::test]
 async fn app_launch_requires_exact_package_and_text_requires_target_content() {
     let host = Arc::new(TestHost::new(1));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(chat_snapshot("", 1000));
 
@@ -889,7 +1007,8 @@ async fn app_launch_requires_exact_package_and_text_requires_target_content() {
 #[tokio::test]
 async fn typing_into_sensitive_field_is_denied_before_host_dispatch() {
     let host = Arc::new(TestHost::new(1));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(1)));
     host.bind(agent.clone());
     agent.ingest_screen_snapshot(snap(
         "com.example.app",

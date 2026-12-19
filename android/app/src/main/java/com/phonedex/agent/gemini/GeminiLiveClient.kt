@@ -41,6 +41,7 @@ sealed interface GeminiLiveEvent {
     data class Reconnecting(val attempt: Int, val reason: String) : GeminiLiveEvent
     data class Error(val message: String, val fatal: Boolean) : GeminiLiveEvent
     data object Disconnected : GeminiLiveEvent
+    data object GenerationComplete : GeminiLiveEvent
 }
 
 enum class ConnectionState {
@@ -51,10 +52,18 @@ enum class ConnectionState {
     ERROR
 }
 
+internal fun interface GeminiWebSocketFactory {
+    fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket
+}
+
 /**
  * Real-time Gemini Live API client over v1beta BidiGenerateContent WebSocket.
  * Supports streaming 16kHz PCM audio, compressed JPEG screen frames, text turns,
  * function calling, barge-in interruption, and automatic exponential-backoff reconnection.
+ *
+ * Every socket attempt owns a monotonically increasing generation token. Listener
+ * callbacks and reconnect jobs from older generations are ignored so a replaced or
+ * manually-disconnected socket can never mutate current state, emit events, or reconnect.
  */
 @Singleton
 class GeminiLiveClient @Inject constructor(
@@ -63,8 +72,14 @@ class GeminiLiveClient @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) {
     private val scope = CoroutineScope(ioDispatcher)
+    private val stateLock = Any()
+
+    internal var webSocketFactory: GeminiWebSocketFactory = GeminiWebSocketFactory { request, listener ->
+        okHttpClient.newWebSocket(request, listener)
+    }
 
     private var webSocket: WebSocket? = null
+    private var socketGeneration: Long = 0L
     private var reconnectJob: Job? = null
     private var activeApiKey: String = ""
     private var activeSettings: GeminiSettings = GeminiSettings()
@@ -89,66 +104,140 @@ class GeminiLiveClient @Inject constructor(
         outputVoiceEnabled: Boolean = true
     ) {
         if (apiKey.isBlank()) {
-            _connectionState.value = ConnectionState.ERROR
+            val oldSocket: WebSocket?
+            synchronized(stateLock) {
+                manualDisconnect = true
+                socketGeneration += 1L
+                reconnectJob?.cancel()
+                reconnectJob = null
+                oldSocket = webSocket
+                webSocket = null
+                _connectionState.value = ConnectionState.ERROR
+            }
+            runCatching { oldSocket?.close(1000, "Reopening") }
             _events.tryEmit(GeminiLiveEvent.Error("Gemini API key is not configured", fatal = true))
             return
         }
-        manualDisconnect = false
-        reconnectJob?.cancel()
-        activeApiKey = apiKey.trim()
-        activeSettings = settings
-        activeToolsJson = toolsDeclarationsJson
-        activeInputVoiceEnabled = inputVoiceEnabled
-        activeOutputVoiceEnabled = outputVoiceEnabled
-        reconnectAttempt = 0
+        synchronized(stateLock) {
+            manualDisconnect = false
+            reconnectJob?.cancel()
+            reconnectJob = null
+            activeApiKey = apiKey.trim()
+            activeSettings = settings
+            activeToolsJson = toolsDeclarationsJson
+            activeInputVoiceEnabled = inputVoiceEnabled
+            activeOutputVoiceEnabled = outputVoiceEnabled
+            reconnectAttempt = 0
+        }
         openSocket()
     }
 
-    private fun openSocket() {
-        webSocket?.close(1000, "Reopening")
-        _connectionState.value = if (reconnectAttempt == 0) {
-            ConnectionState.CONNECTING
-        } else {
-            ConnectionState.RECONNECTING
+    private fun openSocket(expectedReconnectToken: Long? = null) {
+        val generation: Long
+        val request: Request
+        val oldSocket: WebSocket?
+        synchronized(stateLock) {
+            if (expectedReconnectToken != null &&
+                (manualDisconnect || socketGeneration != expectedReconnectToken)
+            ) {
+                return
+            }
+            if (expectedReconnectToken == null) {
+                reconnectJob?.cancel()
+            }
+            reconnectJob = null
+            socketGeneration += 1L
+            generation = socketGeneration
+            oldSocket = webSocket
+            webSocket = null
+            _connectionState.value = if (reconnectAttempt == 0) {
+                ConnectionState.CONNECTING
+            } else {
+                ConnectionState.RECONNECTING
+            }
+            // Authenticate with a request header so the API key never appears in URLs,
+            // proxy logs, or crash reports.
+            request = buildWebSocketRequest(activeApiKey)
         }
 
-        // Authenticate with a request header so the API key never appears in URLs,
-        // proxy logs, or crash reports.
-        val request = buildWebSocketRequest(activeApiKey)
+        runCatching { oldSocket?.close(1000, "Reopening") }
 
-        webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                reconnectAttempt = 0
-                _connectionState.value = ConnectionState.CONNECTED
-                _events.tryEmit(GeminiLiveEvent.Connected)
-                sendSetupMessage(ws)
+                val accepted = synchronized(stateLock) {
+                    if (!isCurrentSocketLocked(generation, ws)) return@synchronized false
+                    webSocket = ws
+                    reconnectAttempt = 0
+                    _connectionState.value = ConnectionState.CONNECTED
+                    _events.tryEmit(GeminiLiveEvent.Connected)
+                    true
+                }
+                if (accepted) {
+                    sendSetupMessage(ws, generation)
+                }
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                handleServerMessage(text)
+                handleSocketMessage(generation, ws, text)
             }
 
             override fun onMessage(ws: WebSocket, bytes: okio.ByteString) {
-                handleServerMessage(bytes.utf8())
+                handleSocketMessage(generation, ws, bytes.utf8())
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(code, reason)
+                val current = synchronized(stateLock) {
+                    isCurrentSocketLocked(generation, ws)
+                }
+                if (current) {
+                    ws.close(code, reason)
+                }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                handleDisconnect("Socket closed ($code): $reason")
+                handleDisconnect(generation, ws, "Socket closed ($code): $reason")
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 val detail = response?.message ?: t.message ?: "WebSocket failure"
-                handleDisconnect(detail)
+                handleDisconnect(generation, ws, detail)
             }
-        })
+        }
+
+        val created: WebSocket? = try {
+            synchronized(stateLock) {
+                if (socketGeneration != generation || manualDisconnect) {
+                    return
+                }
+                webSocketFactory.newWebSocket(request, listener)
+            }
+        } catch (t: Throwable) {
+            handleDisconnect(generation, null, t.message ?: "WebSocket creation failed")
+            return
+        }
+
+        var staleCreated: WebSocket? = null
+        synchronized(stateLock) {
+            if (socketGeneration == generation && webSocket == null) {
+                webSocket = created
+            } else if (webSocket !== created) {
+                staleCreated = created
+            }
+        }
+        staleCreated?.let { runCatching { it.cancel() } }
     }
 
-    private fun sendSetupMessage(ws: WebSocket) {
-        ws.send(
+    private fun isCurrentSocketLocked(generation: Long, ws: WebSocket): Boolean {
+        if (manualDisconnect || generation != socketGeneration) return false
+        val current = webSocket
+        return current == null || current === ws
+    }
+
+    private fun sendSetupMessage(ws: WebSocket, generation: Long) {
+        val message = synchronized(stateLock) {
+            if (socketGeneration != generation || manualDisconnect || webSocket !== ws) {
+                return
+            }
             GeminiLiveProtocol.buildSetupMessage(
                 model = activeSettings.model,
                 voiceName = activeSettings.voiceName,
@@ -160,75 +249,97 @@ class GeminiLiveClient @Inject constructor(
                 outputVoiceEnabled = activeOutputVoiceEnabled,
                 json = json
             )
-        )
+        }
+        ws.send(message)
+    }
+
+    private fun connectedSocket(): WebSocket? = synchronized(stateLock) {
+        if (manualDisconnect || _connectionState.value != ConnectionState.CONNECTED) {
+            null
+        } else {
+            webSocket
+        }
     }
 
     fun sendPcmAudio16k(pcmBytes: ByteArray) {
-        val ws = webSocket ?: return
-        if (_connectionState.value != ConnectionState.CONNECTED) return
+        val ws = connectedSocket() ?: return
         ws.send(GeminiLiveProtocol.buildAudioMessage(pcmBytes))
     }
 
     fun sendVideoFrameJpeg(jpegBytes: ByteArray) {
-        val ws = webSocket ?: return
-        if (_connectionState.value != ConnectionState.CONNECTED) return
+        val ws = connectedSocket() ?: return
         ws.send(GeminiLiveProtocol.buildVideoFrameMessage(jpegBytes))
     }
 
     fun sendTextInstruction(text: String) {
-        val ws = webSocket ?: return
-        if (_connectionState.value != ConnectionState.CONNECTED) return
+        val ws = connectedSocket() ?: return
         ws.send(GeminiLiveProtocol.buildTextMessage(text))
     }
 
     fun sendScreenContextUpdate(summaryJson: String) {
-        val ws = webSocket ?: return
-        if (_connectionState.value != ConnectionState.CONNECTED) return
+        val ws = connectedSocket() ?: return
         ws.send(GeminiLiveProtocol.buildScreenContextMessage(summaryJson))
     }
 
     fun sendToolResponse(callId: String, toolName: String, responseElement: JsonElement) {
-        val ws = webSocket ?: return
-        if (_connectionState.value != ConnectionState.CONNECTED) return
+        val ws = connectedSocket() ?: return
         ws.send(GeminiLiveProtocol.buildToolResponseMessage(callId, toolName, responseElement))
     }
 
     fun disconnect() {
-        manualDisconnect = true
-        reconnectJob?.cancel()
-        resumptionHandle = null
-        webSocket?.close(1000, "User stopped session")
-        webSocket = null
-        _connectionState.value = ConnectionState.DISCONNECTED
+        val oldSocket: WebSocket?
+        synchronized(stateLock) {
+            manualDisconnect = true
+            socketGeneration += 1L
+            reconnectJob?.cancel()
+            reconnectJob = null
+            resumptionHandle = null
+            oldSocket = webSocket
+            webSocket = null
+            _connectionState.value = ConnectionState.DISCONNECTED
+        }
+        runCatching { oldSocket?.close(1000, "User stopped session") }
         _events.tryEmit(GeminiLiveEvent.Disconnected)
     }
 
-    private fun handleDisconnect(reason: String) {
-        webSocket = null
-        if (manualDisconnect) {
-            _connectionState.value = ConnectionState.DISCONNECTED
-            _events.tryEmit(GeminiLiveEvent.Disconnected)
-            return
-        }
-        if (isNonRetryableDisconnect(reason)) {
-            _connectionState.value = ConnectionState.ERROR
-            _events.tryEmit(GeminiLiveEvent.Error(reason, fatal = true))
-            return
-        }
-        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
-            _connectionState.value = ConnectionState.ERROR
-            _events.tryEmit(GeminiLiveEvent.Error("Connection lost: $reason", fatal = true))
-            return
-        }
-        reconnectAttempt++
-        val backoffMs = (1000L * (1L shl (reconnectAttempt - 1))).coerceAtMost(12_000L)
-        _connectionState.value = ConnectionState.RECONNECTING
-        _events.tryEmit(GeminiLiveEvent.Reconnecting(reconnectAttempt, reason))
-        reconnectJob = scope.launch {
-            delay(backoffMs)
-            if (!manualDisconnect) {
-                openSocket()
+    private fun handleDisconnect(generation: Long, ws: WebSocket?, reason: String) {
+        synchronized(stateLock) {
+            if (manualDisconnect || generation != socketGeneration) return
+            val current = webSocket
+            if (ws != null && current != null && current !== ws) return
+
+            // Invalidate this socket's generation immediately so duplicate or late
+            // callbacks from the same socket become no-ops.
+            socketGeneration += 1L
+            webSocket = null
+
+            if (isNonRetryableDisconnect(reason)) {
+                _connectionState.value = ConnectionState.ERROR
+                _events.tryEmit(GeminiLiveEvent.Error(reason, fatal = true))
+                return
             }
+            if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                _connectionState.value = ConnectionState.ERROR
+                _events.tryEmit(GeminiLiveEvent.Error("Connection lost: $reason", fatal = true))
+                return
+            }
+            reconnectAttempt++
+            val backoffMs = (1000L * (1L shl (reconnectAttempt - 1))).coerceAtMost(12_000L)
+            _connectionState.value = ConnectionState.RECONNECTING
+            _events.tryEmit(GeminiLiveEvent.Reconnecting(reconnectAttempt, reason))
+            reconnectJob?.cancel()
+            val token = socketGeneration
+            reconnectJob = scope.launch {
+                delay(backoffMs)
+                openSocket(expectedReconnectToken = token)
+            }
+        }
+    }
+
+    private fun handleSocketMessage(generation: Long, ws: WebSocket, raw: String) {
+        synchronized(stateLock) {
+            if (!isCurrentSocketLocked(generation, ws)) return
+            handleServerMessage(raw)
         }
     }
 

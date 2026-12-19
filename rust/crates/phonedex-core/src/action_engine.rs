@@ -150,19 +150,21 @@ impl ActionEngine {
             }
             | ToolCall::UiLongPress {
                 element_id, label, ..
-            } => perception.find_element(&ElementQuery {
-                element_id: element_id.clone(),
-                text: label.clone(),
-                interactive_only: true,
-                ..Default::default()
-            }).or_else(|| {
-                perception.find_element(&ElementQuery {
+            } => perception
+                .find_element(&ElementQuery {
                     element_id: element_id.clone(),
                     text: label.clone(),
-                    interactive_only: false,
+                    interactive_only: true,
                     ..Default::default()
                 })
-            }),
+                .or_else(|| {
+                    perception.find_element(&ElementQuery {
+                        element_id: element_id.clone(),
+                        text: label.clone(),
+                        interactive_only: false,
+                        ..Default::default()
+                    })
+                }),
             ToolCall::UiTypeText { element_id, .. } => {
                 if let Some(id) = element_id {
                     perception.find_element(&ElementQuery {
@@ -407,7 +409,8 @@ impl ActionEngine {
                 if el.password || crate::policy::is_sensitive_field(el) {
                     return Err(PhoneDexError::PolicyDenied {
                         rule_id: "FORBID_SENSITIVE_ENTRY".into(),
-                        reason: "refusing to type into a password/OTP/sensitive credential field".into(),
+                        reason: "refusing to type into a password/OTP/sensitive credential field"
+                            .into(),
                     });
                 }
                 annotations.push(VisualAnnotation::ActiveInput {
@@ -514,7 +517,10 @@ pub fn clamp_coordinates(x: f32, y: f32, dims: &ScreenDimensions) -> (i32, i32) 
 }
 
 /// Ensures screen state hasn't drifted between preparation and dispatch.
-pub fn verify_not_stale(prepared: &PreparedAction, current_state: Option<&ScreenState>) -> Result<()> {
+pub fn verify_not_stale(
+    prepared: &PreparedAction,
+    current_state: Option<&ScreenState>,
+) -> Result<()> {
     let current_ver = current_state.map(|s| s.screen_version).unwrap_or(0);
     if prepared.screen_version_at_prepare > 0
         && current_ver != prepared.screen_version_at_prepare

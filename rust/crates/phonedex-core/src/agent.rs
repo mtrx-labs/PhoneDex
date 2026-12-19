@@ -57,7 +57,10 @@ impl PhoneDexAgent {
     }
 
     /// Pushes a raw Android accessibility/screen snapshot into the perception pipeline.
-    pub fn ingest_screen_snapshot(&self, snapshot: RawScreenSnapshot) -> Option<ScreenContextSummary> {
+    pub fn ingest_screen_snapshot(
+        &self,
+        snapshot: RawScreenSnapshot,
+    ) -> Option<ScreenContextSummary> {
         let (changed, state, diff_summary, summary) = {
             let mut guard = self.state.lock();
             let res = guard.perception.ingest_snapshot(snapshot);

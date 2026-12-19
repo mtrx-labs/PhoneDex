@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use phonedex_core::action_engine::{HostActionResult, HostCommand};
 use phonedex_core::agent::PhoneDexAgent;
 use phonedex_core::event_bus::AgentEvent;
-use phonedex_core::policy::{PolicyDecision, PolicyEngine, SecurityPolicyConfig, ViolationCategory};
+use phonedex_core::policy::{
+    PolicyDecision, PolicyEngine, SecurityPolicyConfig, ViolationCategory,
+};
 use phonedex_core::screen_model::{
     AccessibilityNodeInput, RawScreenSnapshot, RectBounds, ScreenDimensions,
 };
@@ -166,9 +168,14 @@ impl HostBridge for MockHost {
                 error: None,
                 payload: json!({ "dnd_enabled": enabled }),
             }),
-            HostCommand::LaunchApp { app_name_or_package } => {
+            HostCommand::LaunchApp {
+                app_name_or_package,
+            } => {
                 if let Some(agent) = agent_opt {
-                    if app_name_or_package.to_ascii_lowercase().contains("whatsapp") {
+                    if app_name_or_package
+                        .to_ascii_lowercase()
+                        .contains("whatsapp")
+                    {
                         agent.ingest_screen_snapshot(whatsapp_chat_snapshot(""));
                     }
                 }
@@ -235,8 +242,9 @@ fn policy_forbids_financial_and_otp_and_requires_confirm_on_send() {
 
     // OTP extraction is forbidden
     let mut otp_screen = screen.clone();
-    otp_screen.visible_elements.push(
-        phonedex_core::screen_model::UiElement {
+    otp_screen
+        .visible_elements
+        .push(phonedex_core::screen_model::UiElement {
             id: "txt:otp".into(),
             index: 10,
             resource_id: None,
@@ -259,8 +267,7 @@ fn policy_forbids_financial_and_otp_and_requires_confirm_on_send() {
             depth: 1,
             parent_id: None,
             children_ids: vec![],
-        },
-    );
+        });
     let otp_call = ToolCall::UiTap {
         element_id: None,
         label: Some("Copy".into()),
@@ -323,14 +330,18 @@ fn tool_declarations_include_all_required_tools() {
         "device.get_info",
         "device.set_dnd",
     ] {
-        assert!(names.contains(&expected), "Missing declaration for {expected}");
+        assert!(
+            names.contains(&expected),
+            "Missing declaration for {expected}"
+        );
     }
 }
 
 #[tokio::test]
 async fn end_to_end_whatsapp_confirm_dnd_and_verification() {
     let host = Arc::new(MockHost::new(true));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
     host.bind(agent.clone());
 
     let mut events = agent.subscribe_events();
@@ -447,7 +458,8 @@ async fn end_to_end_whatsapp_confirm_dnd_and_verification() {
 #[tokio::test]
 async fn verification_reports_no_effect_when_ui_does_not_change() {
     let host = Arc::new(MockHost::new(false));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
     host.bind(agent.clone());
 
     agent.ingest_screen_snapshot(whatsapp_chat_snapshot(""));
@@ -471,7 +483,8 @@ async fn verification_reports_no_effect_when_ui_does_not_change() {
 #[tokio::test]
 async fn barge_in_cancels_pending_approval_immediately() {
     let host = Arc::new(MockHost::new(true));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
     host.bind(agent.clone());
 
     agent.ingest_screen_snapshot(whatsapp_chat_snapshot("Test draft"));
@@ -528,8 +541,10 @@ fn action_engine_normalizes_coordinates_and_handles_rotation() {
 
 #[test]
 fn policy_denies_lockscreen_bypass_and_cannot_be_disabled() {
-    let mut cfg = SecurityPolicyConfig::default();
-    cfg.enforce_immutable_safety_bans = false; // Attempt to disable safety bans
+    let cfg = SecurityPolicyConfig {
+        enforce_immutable_safety_bans: false, // Attempt to disable safety bans
+        ..Default::default()
+    };
     let mut policy = PolicyEngine::new(SecurityPolicyConfig::default());
     policy.update_config(cfg);
     assert!(policy.config().enforce_immutable_safety_bans);
@@ -553,7 +568,8 @@ fn policy_denies_lockscreen_bypass_and_cannot_be_disabled() {
 #[tokio::test]
 async fn pause_resume_stop_and_unexpected_dialog_recovery() {
     let host = Arc::new(MockHost::new(false));
-    let agent = Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
+    let agent =
+        Arc::new(PhoneDexAgent::new(host.clone()).with_verify_delay(Duration::from_millis(5)));
     host.bind(agent.clone());
 
     agent.submit_user_instruction("Open settings");

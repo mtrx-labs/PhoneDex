@@ -231,14 +231,16 @@ internal object GeminiLiveProtocol {
                 val t = runCatching { tEl.jsonObject }.getOrNull()
                 val txt = t?.get("text")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
                 if (txt != null) {
-                    events += GeminiLiveEvent.InputTranscript(txt, t.bool("finished"))
+                    // v1beta transcription frames carry incremental text fragments only;
+                    // turn boundaries come from interrupted/generationComplete/turnComplete.
+                    events += GeminiLiveEvent.InputTranscript(txt, isFinal = false)
                 }
             }
             sc["outputTranscription"]?.let { tEl ->
                 val t = runCatching { tEl.jsonObject }.getOrNull()
                 val txt = t?.get("text")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
                 if (txt != null) {
-                    events += GeminiLiveEvent.OutputTranscript(txt, t.bool("finished"))
+                    events += GeminiLiveEvent.OutputTranscript(txt, isFinal = false)
                 }
             }
             runCatching {
@@ -254,6 +256,9 @@ internal object GeminiLiveProtocol {
                         events += GeminiLiveEvent.AudioChunk24k(pcm)
                     }
                 }
+            }
+            if (sc.bool("generationComplete")) {
+                events += GeminiLiveEvent.GenerationComplete
             }
             if (sc.bool("turnComplete")) {
                 events += GeminiLiveEvent.TurnComplete

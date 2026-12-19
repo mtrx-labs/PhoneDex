@@ -118,10 +118,7 @@ impl PerceptionEngine {
                 node.scrollable,
                 node.checkable,
             );
-            let has_label = node
-                .text
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty())
+            let has_label = node.text.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || node
                     .content_description
                     .as_deref()
@@ -191,7 +188,10 @@ impl PerceptionEngine {
         let mut child_map: HashMap<String, Vec<String>> = HashMap::new();
         for el in &elements {
             if let Some(pid) = &el.parent_id {
-                child_map.entry(pid.clone()).or_default().push(el.id.clone());
+                child_map
+                    .entry(pid.clone())
+                    .or_default()
+                    .push(el.id.clone());
             }
         }
         for el in &mut elements {
@@ -200,10 +200,7 @@ impl PerceptionEngine {
             }
         }
 
-        let focused_element = elements
-            .iter()
-            .find(|e| e.focused)
-            .map(|e| e.id.clone());
+        let focused_element = elements.iter().find(|e| e.focused).map(|e| e.id.clone());
 
         let dialog_present = detect_dialog(&raw, &elements);
         let is_loading = detect_loading(&elements);
@@ -345,12 +342,7 @@ impl PerceptionEngine {
                     id: e.id.clone(),
                     role: e.role,
                     label: truncate_str(&raw_label, 80),
-                    bounds: [
-                        e.bounds.left,
-                        e.bounds.top,
-                        e.bounds.right,
-                        e.bounds.bottom,
-                    ],
+                    bounds: [e.bounds.left, e.bounds.top, e.bounds.right, e.bounds.bottom],
                     flags,
                 }
             })

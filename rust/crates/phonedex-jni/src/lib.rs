@@ -39,7 +39,12 @@ impl JniHostBridge {
         }
     }
 
-    fn invoke_callback_str(&self, method_name: &jni::strings::JNIStr, arg1: &str, arg2: Option<&str>) {
+    fn invoke_callback_str(
+        &self,
+        method_name: &jni::strings::JNIStr,
+        arg1: &str,
+        arg2: Option<&str>,
+    ) {
         let res: std::result::Result<(), jni::errors::Error> =
             self.jvm.attach_current_thread(|env: &mut Env| {
                 let s1 = JString::from_str(env, arg1)?;
@@ -184,7 +189,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeDestro
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativePushScreenSnapshot<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativePushScreenSnapshot<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -209,7 +216,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativePushSc
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmitUserInstruction<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmitUserInstruction<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -226,7 +235,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmit
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeExecuteToolCallAsync<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeExecuteToolCallAsync<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -256,7 +267,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeExecut
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmitHostResult<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmitHostResult<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -277,7 +290,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSubmit
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeRespondApproval<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeRespondApproval<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -357,7 +372,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeStop<'
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSetSessionState<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSetSessionState<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -387,7 +404,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeSetSes
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeRecordTranscript<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeRecordTranscript<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -407,7 +426,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeRecord
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeUpdatePolicyConfig<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeUpdatePolicyConfig<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -426,7 +447,9 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeUpdate
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeGetAuditLogJson<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeGetAuditLogJson<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
@@ -441,13 +464,15 @@ pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeGetAud
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeGetGeminiToolsJson<'caller>(
+pub extern "system" fn Java_com_phonedex_agent_core_RustAgentBridge_nativeGetGeminiToolsJson<
+    'caller,
+>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
 ) -> JString<'caller> {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JString<'caller>> {
-        let json = serde_json::to_string(&gemini_function_declarations())
-            .unwrap_or_else(|_| "[]".into());
+        let json =
+            serde_json::to_string(&gemini_function_declarations()).unwrap_or_else(|_| "[]".into());
         JString::from_str(env, json)
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>()

@@ -96,7 +96,10 @@ impl SessionManager {
     }
 
     pub fn pause(&mut self) {
-        if !matches!(self.state, AgentSessionState::Idle | AgentSessionState::Stopped | AgentSessionState::Paused) {
+        if !matches!(
+            self.state,
+            AgentSessionState::Idle | AgentSessionState::Stopped | AgentSessionState::Paused
+        ) {
             self.previous_active_state = self.state;
             self.state = AgentSessionState::Paused;
         }

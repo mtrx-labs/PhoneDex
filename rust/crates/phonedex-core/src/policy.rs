@@ -63,7 +63,7 @@ pub struct ConfirmationRequest {
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum PolicyDecision {
     Allow,
-    RequireConfirmation(ConfirmationRequest),
+    RequireConfirmation(Box<ConfirmationRequest>),
     Deny(PolicyViolation),
 }
 
@@ -152,7 +152,8 @@ impl PolicyEngine {
             return false;
         };
         if approved {
-            self.approved_requests.insert(request_id.to_string(), record);
+            self.approved_requests
+                .insert(request_id.to_string(), record);
         }
         true
     }
@@ -334,7 +335,8 @@ impl PolicyEngine {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let app = screen.map(|s| s.foreground_app.as_str()).unwrap_or("");
-                let combined = format!("{action_label} {res_id} {}", rationale.to_ascii_lowercase());
+                let combined =
+                    format!("{action_label} {res_id} {}", rationale.to_ascii_lowercase());
 
                 // Sending messages / external communications
                 if self.config.require_confirm_messages
@@ -578,7 +580,11 @@ impl PolicyEngine {
             ),
             ToolCall::UiTypeText {
                 text, rationale, ..
-            } => format!("{} {}", text.to_ascii_lowercase(), rationale.to_ascii_lowercase()),
+            } => format!(
+                "{} {}",
+                text.to_ascii_lowercase(),
+                rationale.to_ascii_lowercase()
+            ),
             ToolCall::AppsLaunch {
                 app_name_or_package,
                 rationale,
@@ -627,20 +633,20 @@ impl PolicyEngine {
 
         // 1e. Any mutating tap/long-press/type/key in an OTP/password screen that is not
         //     a verified non-sensitive text field is denied (fail closed).
-        if target_is_sensitive || (screen_sensitive && focused_sensitive) {
-            if matches!(
+        if (target_is_sensitive || (screen_sensitive && focused_sensitive))
+            && matches!(
                 tool,
                 ToolCall::UiTap { .. }
                     | ToolCall::UiLongPress { .. }
                     | ToolCall::UiTypeText { .. }
                     | ToolCall::UiPressKey { .. }
-            ) {
-                return Some(PolicyViolation {
-                    rule_id: "FORBID_SENSITIVE_CONFIRM".into(),
-                    category: ViolationCategory::CredentialOrOtpExtraction,
-                    reason: "Interaction with a password/OTP screen is forbidden because the action could submit or extract credentials.".into(),
-                });
-            }
+            )
+        {
+            return Some(PolicyViolation {
+                rule_id: "FORBID_SENSITIVE_CONFIRM".into(),
+                category: ViolationCategory::CredentialOrOtpExtraction,
+                reason: "Interaction with a password/OTP screen is forbidden because the action could submit or extract credentials.".into(),
+            });
         }
 
         // ------------------------------------------------------------------
@@ -719,7 +725,16 @@ impl PolicyEngine {
         };
         let generic_confirm = contains_any(
             &action_label_lower,
-            &["continue", "confirm", "proceed", "ok", "done", "submit", "next", "authorize"],
+            &[
+                "continue",
+                "confirm",
+                "proceed",
+                "ok",
+                "done",
+                "submit",
+                "next",
+                "authorize",
+            ],
         );
         let financial_context = is_financial_app || screen_is_financial || action_financial_trigger;
         let mutating_financial_op = matches!(
@@ -816,7 +831,7 @@ impl PolicyEngine {
             expires_at,
         };
         self.pending_requests.insert(request_id.clone(), record);
-        PolicyDecision::RequireConfirmation(ConfirmationRequest {
+        PolicyDecision::RequireConfirmation(Box::new(ConfirmationRequest {
             request_id,
             action_name: action_name.to_string(),
             action_summary,
@@ -832,7 +847,7 @@ impl PolicyEngine {
             target_fingerprint: target_fp,
             screen_version,
             expires_at_ms,
-        })
+        }))
     }
 }
 
@@ -907,8 +922,7 @@ fn metadata_matches_any(text: Option<&str>, keywords: &[&str]) -> bool {
         if !kw.contains('_') && !kw.contains('-') && lower.contains(kw) && lower.len() <= 64 {
             // Avoid matching inside unrelated longer words: require a boundary or known suffix.
             if let Some(pos) = lower.find(kw) {
-                let before_ok = pos == 0
-                    || !lower.as_bytes()[pos - 1].is_ascii_alphabetic();
+                let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphabetic();
                 let after = pos + kw.len();
                 let after_ok = after == lower.len()
                     || !lower.as_bytes()[after].is_ascii_alphabetic()
@@ -1031,10 +1045,13 @@ fn screen_is_financial_context(screen: Option<&ScreenState>) -> bool {
         || corpus.contains('£')
         || corpus.contains("inr")
         || corpus.contains("usd");
-    if has_currency && contains_any(&corpus, &["amount", "pay", "total", "price", "balance", "transfer", "send"]) {
-        return true;
-    }
-    false
+    has_currency
+        && contains_any(
+            &corpus,
+            &[
+                "amount", "pay", "total", "price", "balance", "transfer", "send",
+            ],
+        )
 }
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {

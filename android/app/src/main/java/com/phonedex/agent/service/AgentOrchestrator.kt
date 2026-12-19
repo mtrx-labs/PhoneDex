@@ -81,9 +81,10 @@ internal class TranscriptReducer(
     ): List<TranscriptMessage>? {
         val last = current.lastOrNull()
         if (last != null && last.speaker == speaker && !last.isFinal) {
-            if (!isFinal && text.isEmpty()) return null
-            val nextText = if (isFinal) text.ifBlank { last.text } else "${last.text}$text"
-            if (isFinal == last.isFinal && nextText == last.text) return null
+            // Live API transcription frames are incremental fragments: always append them.
+            if (text.isEmpty() && !isFinal) return null
+            val nextText = "${last.text}$text"
+            if (nextText == last.text && isFinal == last.isFinal) return null
             val updated = ArrayList<TranscriptMessage>(current.size)
             for (i in 0 until current.lastIndex) {
                 updated.add(current[i])
@@ -98,7 +99,7 @@ internal class TranscriptReducer(
             return updated
         }
 
-        if (!isFinal && text.isEmpty()) return null
+        if (text.isEmpty()) return null
         val newItem = TranscriptMessage(
             id = "msg-${sequence.incrementAndGet()}",
             speaker = speaker,
@@ -116,7 +117,32 @@ internal class TranscriptReducer(
     }
 
     /**
-     * Marks the trailing open transcript message as final (optionally only when it
+     * Marks every open transcript message (optionally filtered by [speaker]) as final
+     * without altering IDs, text, or ordering. Returns the updated history and the
+     * messages finalized in order.
+     */
+    fun finalizeAll(
+        current: List<TranscriptMessage>,
+        speaker: String? = null,
+        nowMs: Long
+    ): Pair<List<TranscriptMessage>, List<TranscriptMessage>>? {
+        val finalized = mutableListOf<TranscriptMessage>()
+        val updated = ArrayList<TranscriptMessage>(current.size)
+        for (message in current) {
+            if (!message.isFinal && (speaker == null || message.speaker == speaker)) {
+                val done = message.copy(isFinal = true, timestampMs = nowMs)
+                finalized.add(done)
+                updated.add(done)
+            } else {
+                updated.add(message)
+            }
+        }
+        if (finalized.isEmpty()) return null
+        return updated to finalized
+    }
+
+    /**
+     * Marks the last open transcript message as final (optionally only when it
      * belongs to [speaker]) without altering its ID or text.
      */
     fun finalize(
@@ -619,26 +645,10 @@ class AgentOrchestrator @Inject constructor(
                         }
                     }
                     is GeminiLiveEvent.InputTranscript -> {
-                        appendTranscript("user", event.text, event.isFinal)
-                        rustBridge.recordTranscript("user", event.text, event.isFinal)
-                        if (event.isFinal && event.text.isNotBlank()) {
-                            historyRepository.saveTurn(_sessionState.value.sessionId, "user", event.text)
-                            // If agent was executing or awaiting approval and user spoke a new command, barge-in cleanly.
-                            val st = _sessionState.value.sessionState
-                            if (st == "executing" || st == "awaiting_approval") {
-                                audioEngine.flushPlayback()
-                                sessionEpoch++
-                                drainQueuedToolCalls()
-                                rustBridge.submitUserInstruction(event.text)
-                            }
-                        }
+                        appendTranscript("user", event.text)
                     }
                     is GeminiLiveEvent.OutputTranscript -> {
-                        appendTranscript("agent", event.text, event.isFinal)
-                        rustBridge.recordTranscript("agent", event.text, event.isFinal)
-                        if (event.isFinal && event.text.isNotBlank()) {
-                            historyRepository.saveTurn(_sessionState.value.sessionId, "agent", event.text)
-                        }
+                        appendTranscript("agent", event.text)
                     }
                     is GeminiLiveEvent.ToolCallRequested -> {
                         val callId = event.callId.ifBlank { "call-${System.nanoTime()}" }
@@ -660,6 +670,9 @@ class AgentOrchestrator @Inject constructor(
                         drainQueuedToolCalls()
                         finalizeOpenTranscript("agent")
                         rustBridge.interrupt("User voice barge-in")
+                    }
+                    GeminiLiveEvent.GenerationComplete -> {
+                        finalizeOpenTranscript("agent")
                     }
                     GeminiLiveEvent.TurnComplete -> {
                         finalizeOpenTranscript(null)
@@ -966,7 +979,11 @@ class AgentOrchestrator @Inject constructor(
         }
     }
 
-    private fun appendTranscript(speaker: String, text: String, isFinal: Boolean) {
+    private fun appendTranscript(
+        speaker: String,
+        text: String,
+        isFinal: Boolean = false
+    ) {
         val nowMs = System.currentTimeMillis()
         val updated = synchronized(transcriptLock) {
             val nextList = transcriptReducer.append(
@@ -987,19 +1004,32 @@ class AgentOrchestrator @Inject constructor(
     private fun finalizeOpenTranscript(speaker: String?) {
         val nowMs = System.currentTimeMillis()
         val finalized = synchronized(transcriptLock) {
-            val (nextList, msg) = transcriptReducer.finalize(
+            val (nextList, messages) = transcriptReducer.finalizeAll(
                 current = _sessionState.value.transcripts,
                 speaker = speaker,
                 nowMs = nowMs
             ) ?: return@synchronized null
             _sessionState.value = _sessionState.value.copy(transcripts = nextList)
-            msg
+            messages
         } ?: return
-        rustBridge.recordTranscript(finalized.speaker, finalized.text, isFinal = true)
-        if (finalized.text.isNotBlank()) {
-            val sid = _sessionState.value.sessionId
+        val sid = _sessionState.value.sessionId
+        for (message in finalized) {
+            if (message.text.isBlank()) continue
+            val st = _sessionState.value.sessionState
+            val userBargeIn = message.speaker == "user" &&
+                (st == "executing" || st == "awaiting_approval")
+            if (userBargeIn) {
+                // A new user command during execution/approval is recorded by the
+                // instruction itself; avoid duplicate turns in the Rust store.
+                audioEngine.flushPlayback()
+                sessionEpoch++
+                drainQueuedToolCalls()
+                rustBridge.submitUserInstruction(message.text)
+            } else {
+                rustBridge.recordTranscript(message.speaker, message.text, isFinal = true)
+            }
             appScope.launch {
-                historyRepository.saveTurn(sid, finalized.speaker, finalized.text)
+                historyRepository.saveTurn(sid, message.speaker, message.text)
             }
         }
         syncOverlay(force = false, isTranscriptFinal = true)

@@ -12,7 +12,7 @@ import org.junit.Test
 class TranscriptAndOverlaySyncTest {
 
     @Test
-    fun `partial transcripts update active message with stable id and keep prior references`() {
+    fun `partial transcript deltas concatenate and final fragment finalizes with stable id`() {
         val reducer = TranscriptReducer(maxHistory = 60)
         val initial = reducer.append(emptyList(), "user", "Open Settings", isFinal = true, nowMs = 1L)!!
         val partial1 = reducer.append(initial, "agent", "Opening", isFinal = false, nowMs = 2L)!!
@@ -26,7 +26,7 @@ class TranscriptAndOverlaySyncTest {
         assertEquals("Opening Settings", partial2.last().text)
         assertFalse(partial2.last().isFinal)
 
-        val finalList = reducer.append(partial2, "agent", "Opening Settings now.", isFinal = true, nowMs = 4L)!!
+        val finalList = reducer.append(partial2, "agent", " now.", isFinal = true, nowMs = 4L)!!
         assertEquals(2, finalList.size)
         assertSame(initial[0], finalList[0])
         assertEquals(activeId, finalList.last().id)
@@ -35,9 +35,24 @@ class TranscriptAndOverlaySyncTest {
     }
 
     @Test
+    fun `transcript frames are treated as incremental deltas never cumulative snapshots`() {
+        val reducer = TranscriptReducer()
+        val first = reducer.append(emptyList(), "user", "Remind", isFinal = false, nowMs = 1L)!!
+        val second = reducer.append(first, "user", " me tomorrow", isFinal = false, nowMs = 2L)!!
+        assertEquals("Remind me tomorrow", second.single().text)
+        assertEquals(first.single().id, second.single().id)
+
+        // A fragment identical to previous accumulated text must be appended, not replace.
+        val third = reducer.append(second, "user", " me tomorrow", isFinal = true, nowMs = 3L)!!
+        assertEquals("Remind me tomorrow me tomorrow", third.single().text)
+        assertTrue(third.single().isFinal)
+    }
+
+    @Test
     fun `empty partial update is ignored and blank final preserves accumulated text`() {
         val reducer = TranscriptReducer()
         assertNull(reducer.append(emptyList(), "agent", "", isFinal = false, nowMs = 1L))
+        assertNull(reducer.append(emptyList(), "agent", "", isFinal = true, nowMs = 1L))
 
         val partial = reducer.append(emptyList(), "agent", "Hello world", isFinal = false, nowMs = 2L)!!
         assertNull(reducer.append(partial, "agent", "", isFinal = false, nowMs = 3L))
@@ -45,6 +60,44 @@ class TranscriptAndOverlaySyncTest {
         val finalized = reducer.append(partial, "agent", "", isFinal = true, nowMs = 4L)!!
         assertEquals("Hello world", finalized.single().text)
         assertTrue(finalized.single().isFinal)
+    }
+
+    @Test
+    fun `turn boundaries finalize all open transcripts in order and start new bubbles next turn`() {
+        val reducer = TranscriptReducer()
+        val afterUser = reducer.append(emptyList(), "user", "What's the weather?", isFinal = false, nowMs = 1L)!!
+        val afterAgent = reducer.append(afterUser, "agent", "It is sunny", isFinal = false, nowMs = 2L)!!
+        val userId = afterUser.single().id
+        val agentId = afterAgent.last().id
+
+        val (finalized, messages) = reducer.finalizeAll(afterAgent, speaker = null, nowMs = 3L)!!
+        assertEquals(listOf("user", "agent"), messages.map { it.speaker })
+        assertEquals(listOf(userId, agentId), messages.map { it.id })
+        assertTrue(messages.all { it.isFinal })
+        assertTrue(finalized.all { it.isFinal })
+        assertEquals("What's the weather?", finalized[0].text)
+        assertEquals("It is sunny", finalized[1].text)
+        assertNull(reducer.finalizeAll(finalized, nowMs = 4L))
+
+        val nextTurn = reducer.append(finalized, "user", "Thanks", isFinal = false, nowMs = 5L)!!
+        assertEquals(3, nextTurn.size)
+        assertEquals("Thanks", nextTurn.last().text)
+        assertFalse(nextTurn.last().isFinal)
+        assertTrue(nextTurn.dropLast(1).all { it.isFinal })
+        assertTrue(nextTurn.map { it.id }.toSet().size == 3)
+    }
+
+    @Test
+    fun `speaker-specific finalization leaves other open messages untouched`() {
+        val reducer = TranscriptReducer()
+        val user = reducer.append(emptyList(), "user", "Play music", isFinal = false, nowMs = 1L)!!
+        val both = reducer.append(user, "agent", "Playing now", isFinal = false, nowMs = 2L)!!
+
+        val (afterAgent, finalized) = reducer.finalizeAll(both, speaker = "agent", nowMs = 3L)!!
+        assertFalse(afterAgent[0].isFinal)
+        assertTrue(afterAgent[1].isFinal)
+        assertEquals(listOf("Playing now"), finalized.map { it.text })
+        assertEquals(both[0].id, afterAgent[0].id)
     }
 
     @Test

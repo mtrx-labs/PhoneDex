@@ -34,9 +34,7 @@ pub enum ToolCall {
         reason: String,
     },
     #[serde(rename = "screen.get_changes")]
-    ScreenGetChanges {
-        since_version: Option<u64>,
-    },
+    ScreenGetChanges { since_version: Option<u64> },
     #[serde(rename = "screen.get_element")]
     ScreenGetElement {
         element_id: Option<String>,
@@ -124,9 +122,7 @@ pub enum ToolCall {
         rationale: String,
     },
     #[serde(rename = "contacts.search")]
-    ContactsSearch {
-        query: String,
-    },
+    ContactsSearch { query: String },
     #[serde(rename = "device.get_info")]
     DeviceGetInfo,
     #[serde(rename = "device.set_dnd")]

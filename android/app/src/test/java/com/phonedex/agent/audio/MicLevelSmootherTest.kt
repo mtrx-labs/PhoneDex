@@ -66,25 +66,25 @@ class MicLevelSmootherTest {
         val gate = SpeakerEchoGate(echoTailMs = 350L)
 
         // Idle speaker -> open mic
-        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 100L))
+        assertTrue(!gate.shouldSuppress(isPlaying = false, outputRoute = OutputRoute.BUILTIN_SPEAKER, hardwareAecActive = false, nowMs = 100L))
 
-        // Playing on built-in speaker -> suppress echo
-        assertTrue(gate.shouldSuppress(isPlaying = true, hasHeadsetOutput = false, nowMs = 200L))
+        // Playing on built-in speaker without hardware AEC -> suppress echo
+        assertTrue(gate.shouldSuppress(isPlaying = true, outputRoute = OutputRoute.BUILTIN_SPEAKER, hardwareAecActive = false, nowMs = 200L))
 
-        // Playing with headset/Bluetooth -> keep full-duplex barge-in open
-        assertTrue(!gate.shouldSuppress(isPlaying = true, hasHeadsetOutput = true, nowMs = 200L))
+        // Playing with isolated headset route -> keep full-duplex barge-in open
+        assertTrue(!gate.shouldSuppress(isPlaying = true, outputRoute = OutputRoute.WIRED_HEADSET, hardwareAecActive = false, nowMs = 200L))
 
         // Playback ended -> remain suppressed for echo tail window
         gate.onPlaybackEnded(nowMs = 500L)
-        assertTrue(gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 700L))
-        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = true, nowMs = 700L))
+        assertTrue(gate.shouldSuppress(isPlaying = false, outputRoute = OutputRoute.BUILTIN_SPEAKER, hardwareAecActive = false, nowMs = 700L))
+        assertTrue(!gate.shouldSuppress(isPlaying = false, outputRoute = OutputRoute.WIRED_HEADSET, hardwareAecActive = false, nowMs = 700L))
 
         // After echo tail expires -> open mic again
-        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 850L))
+        assertTrue(!gate.shouldSuppress(isPlaying = false, outputRoute = OutputRoute.BUILTIN_SPEAKER, hardwareAecActive = false, nowMs = 850L))
 
         // Manual flush clears tail immediately
         gate.onPlaybackEnded(nowMs = 1000L)
         gate.onPlaybackFlushed()
-        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 1010L))
+        assertTrue(!gate.shouldSuppress(isPlaying = false, outputRoute = OutputRoute.BUILTIN_SPEAKER, hardwareAecActive = false, nowMs = 1010L))
     }
 }

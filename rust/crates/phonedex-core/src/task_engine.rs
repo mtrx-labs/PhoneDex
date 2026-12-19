@@ -25,7 +25,11 @@ use tokio_util::sync::CancellationToken;
 /// Platform bridge implemented by Android (via JNI) or mock harnesses in Rust tests.
 #[async_trait]
 pub trait HostBridge: Send + Sync {
-    async fn execute_host_command(&self, action_id: &str, command: HostCommand) -> Result<HostActionResult>;
+    async fn execute_host_command(
+        &self,
+        action_id: &str,
+        command: HostCommand,
+    ) -> Result<HostActionResult>;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,8 +70,16 @@ impl AgentCoreState {
             .perception
             .current_state()
             .map(|s| s.foreground_app.clone());
-        self.audit
-            .record(&sid, category, title, details, ver, app, policy_decision, success)
+        self.audit.record(
+            &sid,
+            category,
+            title,
+            details,
+            ver,
+            app,
+            policy_decision,
+            success,
+        )
     }
 }
 
@@ -159,7 +171,12 @@ impl TaskEngine {
         // Bound the completed set (keep memory bounded over a long session).
         if guard.completed_call_ids.len() > 2048 {
             let excess = guard.completed_call_ids.len() - 1024;
-            let to_remove: Vec<String> = guard.completed_call_ids.iter().take(excess).cloned().collect();
+            let to_remove: Vec<String> = guard
+                .completed_call_ids
+                .iter()
+                .take(excess)
+                .cloned()
+                .collect();
             for id in to_remove {
                 guard.completed_call_ids.remove(&id);
             }
@@ -362,9 +379,13 @@ impl TaskEngine {
 
         // STEP 1 & 2: OBSERVE + PREPARE ACTION + EVALUATE SAFETY POLICY
         enum PrepStep {
-            Ready(crate::action_engine::PreparedAction, Option<ScreenState>, u64),
+            Ready(
+                crate::action_engine::PreparedAction,
+                Option<ScreenState>,
+                u64,
+            ),
             NeedApproval(
-                crate::policy::ConfirmationRequest,
+                Box<crate::policy::ConfirmationRequest>,
                 crate::action_engine::PreparedAction,
                 Option<ScreenState>,
                 u64,
@@ -475,8 +496,9 @@ impl TaskEngine {
                         .transition(AgentSessionState::AwaitingApproval);
                     guard.session.current_action_label = Some(req.action_summary.clone());
                 }
-                self.events
-                    .publish(AgentEvent::ApprovalRequired { request: req.clone() });
+                self.events.publish(AgentEvent::ApprovalRequired {
+                    request: (*req).clone(),
+                });
                 self.publish_state_event();
 
                 let approved = tokio::select! {
@@ -657,11 +679,19 @@ impl TaskEngine {
             );
             let recovery = guard.planner.record_outcome(&outcome);
             let summary_txt = match &outcome {
-                VerificationOutcome::Verified { evidence } => format!("{canonical_name}: {evidence}"),
+                VerificationOutcome::Verified { evidence } => {
+                    format!("{canonical_name}: {evidence}")
+                }
                 VerificationOutcome::Observed { summary } => format!("{canonical_name}: {summary}"),
-                VerificationOutcome::Dispatched { method_used } => format!("{canonical_name} (dispatched): {method_used}"),
-                VerificationOutcome::Indeterminate { reason } => format!("{canonical_name} (indeterminate): {reason}"),
-                VerificationOutcome::Failed { reason } => format!("{canonical_name} (failed): {reason}"),
+                VerificationOutcome::Dispatched { method_used } => {
+                    format!("{canonical_name} (dispatched): {method_used}")
+                }
+                VerificationOutcome::Indeterminate { reason } => {
+                    format!("{canonical_name} (indeterminate): {reason}")
+                }
+                VerificationOutcome::Failed { reason } => {
+                    format!("{canonical_name} (failed): {reason}")
+                }
             };
             guard.conversation.record_action_outcome(&summary_txt);
 

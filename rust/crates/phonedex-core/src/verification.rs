@@ -114,9 +114,7 @@ impl VerificationEngine {
         };
 
         // If fresh state is not newer than the pre-action state, it is stale.
-        if curr.screen_version < prev.screen_version
-            || curr.timestamp < prev.timestamp
-        {
+        if curr.screen_version < prev.screen_version || curr.timestamp < prev.timestamp {
             return VerificationOutcome::Indeterminate {
                 reason: "Post-action observation is older than the pre-action state".into(),
             };
@@ -156,7 +154,14 @@ impl VerificationEngine {
                 element_id,
                 clear_existing,
                 ..
-            } => verify_text_entry(text, element_id.as_deref(), *clear_existing, prev, curr, host_result),
+            } => verify_text_entry(
+                text,
+                element_id.as_deref(),
+                *clear_existing,
+                prev,
+                curr,
+                host_result,
+            ),
 
             ToolCall::UiScroll { .. } => verify_scroll(&diff, curr),
 
@@ -221,7 +226,8 @@ impl VerificationEngine {
                     }
                 } else {
                     VerificationOutcome::Failed {
-                        reason: "Dispatched interaction produced no observable screen change".into(),
+                        reason: "Dispatched interaction produced no observable screen change"
+                            .into(),
                     }
                 }
             }
@@ -301,7 +307,11 @@ fn find_text_target<'a>(
                 .iter()
                 .find(|e| e.editable && e.bounds == prev_target.bounds)
         })
-        .or_else(|| curr.visible_elements.iter().find(|e| e.focused && e.editable))
+        .or_else(|| {
+            curr.visible_elements
+                .iter()
+                .find(|e| e.focused && e.editable)
+        })
 }
 
 fn verify_text_entry(
@@ -353,7 +363,9 @@ fn verify_text_entry(
             .is_empty();
         if host_typed && actual.trim().is_empty() && target.focused && target_empty_before {
             return VerificationOutcome::Indeterminate {
-                reason: "Host reported text set but the accessible field still reports empty content".into(),
+                reason:
+                    "Host reported text set but the accessible field still reports empty content"
+                        .into(),
             };
         }
         return VerificationOutcome::Failed {
@@ -369,20 +381,24 @@ fn verify_text_entry(
 }
 
 fn target_is_sensitive_name(el: &UiElement) -> bool {
-    let sources = [
-        el.resource_id.as_deref(),
-        el.hint_text.as_deref(),
-    ];
+    let sources = [el.resource_id.as_deref(), el.hint_text.as_deref()];
     for s in sources.into_iter().flatten() {
         let l = s.to_ascii_lowercase();
-        if l.contains("password") || l.contains("otp") || l.contains("verification") || l.contains("cvv") {
+        if l.contains("password")
+            || l.contains("otp")
+            || l.contains("verification")
+            || l.contains("cvv")
+        {
             return true;
         }
     }
     false
 }
 
-fn verify_scroll(diff: &crate::screen_model::ScreenDiff, _curr: &ScreenState) -> VerificationOutcome {
+fn verify_scroll(
+    diff: &crate::screen_model::ScreenDiff,
+    _curr: &ScreenState,
+) -> VerificationOutcome {
     if diff.changes.iter().any(|c| {
         matches!(
             c,
@@ -429,13 +445,18 @@ fn submission_evidence(
         .map(str::trim)
         .find(|t| !t.is_empty());
     if draft_before.is_some() && draft_after.is_none() {
-        return Some("Message draft cleared after submission (submission observed; delivery not verified)".into());
+        return Some(
+            "Message draft cleared after submission (submission observed; delivery not verified)"
+                .into(),
+        );
     }
     if let Some(draft) = draft_before {
         // The sent text may now appear as a rendered (non-editable) message bubble.
-        if curr.visible_elements.iter().any(|e| {
-            !e.editable && e.primary_label().is_some_and(|l| l.contains(draft))
-        }) {
+        if curr
+            .visible_elements
+            .iter()
+            .any(|e| !e.editable && e.primary_label().is_some_and(|l| l.contains(draft)))
+        {
             return Some("Sent message appeared in conversation view (submission observed; delivery not verified)".into());
         }
     }
@@ -477,11 +498,9 @@ fn verify_tap(
 
     // Checkbox / switch / selection state change on the target is reliable evidence.
     if let Some(target) = target_element {
-        let changed_target_state = curr
-            .find_by_id(&target.id)
-            .is_some_and(|after_el| {
-                after_el.checked != target.checked || after_el.selected != target.selected
-            });
+        let changed_target_state = curr.find_by_id(&target.id).is_some_and(|after_el| {
+            after_el.checked != target.checked || after_el.selected != target.selected
+        });
         if changed_target_state {
             return VerificationOutcome::Verified {
                 evidence: format!("Target element state changed for '{}'", target.id),
@@ -496,7 +515,9 @@ fn verify_tap(
                 || diff.removed_element_ids.iter().any(|id| id == &t.id)
                 || diff.modified_elements.iter().any(|m| m.id == t.id)
         });
-        if target_touched || !diff.added_elements.is_empty() || !diff.removed_element_ids.is_empty()
+        if target_touched
+            || !diff.added_elements.is_empty()
+            || !diff.removed_element_ids.is_empty()
             || diff.changes.iter().any(|c| {
                 matches!(
                     c,
@@ -509,7 +530,10 @@ fn verify_tap(
             })
         {
             return VerificationOutcome::Verified {
-                evidence: format!("Tap produced a target-specific state transition ({})", diff.summary),
+                evidence: format!(
+                    "Tap produced a target-specific state transition ({})",
+                    diff.summary
+                ),
             };
         }
         return VerificationOutcome::Indeterminate {

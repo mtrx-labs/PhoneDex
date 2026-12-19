@@ -176,15 +176,15 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
-    fun `parses audio chunks transcripts interrupted and turn complete in server content`() {
+    fun `parses audio chunks incremental transcripts interrupted and turn complete in server content`() {
         val pcm = byteArrayOf(9, 8, 7, 6)
         val b64 = Base64.getEncoder().encodeToString(pcm)
         val raw = """
             {
               "serverContent": {
                 "interrupted": true,
-                "inputTranscription": {"text": "send it", "finished": true},
-                "outputTranscription": {"text": "Sending", "finished": false},
+                "inputTranscription": {"text": "send it"},
+                "outputTranscription": {"text": "Sending"},
                 "modelTurn": {
                   "parts": [
                     {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": "$b64"}},
@@ -192,19 +192,50 @@ class GeminiLiveProtocolTest {
                     {"text": "ignored text part"}
                   ]
                 },
+                "generationComplete": true,
                 "turnComplete": true
               }
             }
         """.trimIndent()
 
         val events = GeminiLiveProtocol.parseServerFrame(raw, json).events
-        assertEquals(5, events.size)
+        assertEquals(6, events.size)
         assertEquals(GeminiLiveEvent.Interrupted, events[0])
-        assertEquals(GeminiLiveEvent.InputTranscript("send it", true), events[1])
+        assertEquals(GeminiLiveEvent.InputTranscript("send it", false), events[1])
         assertEquals(GeminiLiveEvent.OutputTranscript("Sending", false), events[2])
         val audio = events[3] as GeminiLiveEvent.AudioChunk24k
         assertArrayEquals(pcm, audio.pcmBytes)
-        assertEquals(GeminiLiveEvent.TurnComplete, events[4])
+        assertEquals(GeminiLiveEvent.GenerationComplete, events[4])
+        assertEquals(GeminiLiveEvent.TurnComplete, events[5])
+    }
+
+    @Test
+    fun `v1beta transcription frames remain incremental deltas and ignore nonexistent finished field`() {
+        val first = GeminiLiveProtocol.parseServerFrame(
+            """{"serverContent":{"outputTranscription":{"text":"Hello"}}}""",
+            json
+        ).events.single() as GeminiLiveEvent.OutputTranscript
+        assertEquals("Hello", first.text)
+        assertFalse(first.isFinal)
+
+        // `finished` is not part of BidiGenerateContentTranscription in v1beta;
+        // a stray field must not turn a delta fragment into a final snapshot.
+        val second = GeminiLiveProtocol.parseServerFrame(
+            """{"serverContent":{"inputTranscription":{"text":" world","finished":true},"outputTranscription":{"text":" there","finished":true}}}""",
+            json
+        ).events
+        assertEquals(
+            listOf(
+                GeminiLiveEvent.InputTranscript(" world", false),
+                GeminiLiveEvent.OutputTranscript(" there", false)
+            ),
+            second
+        )
+        val boundary = GeminiLiveProtocol.parseServerFrame(
+            """{"serverContent":{"generationComplete":true}}""",
+            json
+        ).events
+        assertEquals(listOf(GeminiLiveEvent.GenerationComplete), boundary)
     }
 
     @Test
