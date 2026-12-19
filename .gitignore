@@ -44,6 +44,8 @@ google-services.json
 GoogleService-Info.plist
 
 # ---- Local tooling metadata ----
+.agents/
+.agent/
 .freebuff/
 *.log
 
