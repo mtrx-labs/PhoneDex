@@ -52,6 +52,7 @@ class MainViewModelTest {
     private val sessionFlow = MutableStateFlow(
         LiveSessionSnapshot(sessionState = "listening", currentInstruction = "Open WhatsApp")
     )
+    private val micLevelFlow = MutableStateFlow(0f)
     private val overlayFlow = MutableStateFlow(OverlayUiModel(visible = true, state = "listening"))
     private val apiKeyFlow = MutableStateFlow("test-key")
     private val geminiFlow = MutableStateFlow(GeminiSettings(model = "gemini-live-1"))
@@ -81,6 +82,7 @@ class MainViewModelTest {
         historyRepository = mockk(relaxed = true)
 
         every { orchestrator.sessionSnapshot } returns sessionFlow
+        every { orchestrator.micLevel } returns micLevelFlow
         every { overlayController.uiModel } returns overlayFlow
         every { permissionManager.snapshot() } returns capabilitiesFlow
         every { settingsRepository.apiKey } returns apiKeyFlow
@@ -224,5 +226,26 @@ class MainViewModelTest {
         advanceUntilIdle()
         coVerify { historyRepository.clearConversations() }
         coVerify { historyRepository.clearExecutions() }
+    }
+
+    @Test
+    fun `microphone level changes do not emit new MainUiState values`() = runTest(dispatcher) {
+        val emissions = mutableListOf<MainUiState>()
+        val collector = backgroundScope.launch {
+            viewModel.uiState.collect { emissions.add(it) }
+        }
+        advanceUntilIdle()
+        val baselineCount = emissions.size
+        assertEquals(0f, viewModel.micLevel.value, 0.0001f)
+
+        micLevelFlow.value = 0.25f
+        micLevelFlow.value = 0.65f
+        micLevelFlow.value = 0.90f
+        micLevelFlow.value = 0.0f
+        advanceUntilIdle()
+
+        assertEquals(baselineCount, emissions.size)
+        assertEquals(0f, viewModel.micLevel.value, 0.0001f)
+        collector.cancel()
     }
 }

@@ -49,3 +49,4 @@ GoogleService-Info.plist
 
 # Release signing material
 android/keystore/
+.aider*

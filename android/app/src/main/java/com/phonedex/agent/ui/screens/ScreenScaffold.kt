@@ -157,3 +157,8 @@ fun EmptyState(title: String, detail: String) {
         )
     }
 }
+
+internal fun formatScreenSummaryHeader(foregroundApp: String, elementCount: Int): String {
+    val label = if (elementCount == 1) "element" else "elements"
+    return "$foregroundApp • $elementCount $label"
+}

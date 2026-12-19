@@ -51,6 +51,7 @@ import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -61,6 +62,133 @@ data class TranscriptMessage(
     val isFinal: Boolean,
     val timestampMs: Long
 )
+
+/**
+ * Maintains bounded transcript history with stable monotonic IDs and updates only the
+ * active partial message in place while keeping prior message object references intact.
+ */
+internal class TranscriptReducer(
+    private val maxHistory: Int = MAX_TRANSCRIPT_HISTORY
+) {
+    private val sequence = AtomicLong(0L)
+
+    fun append(
+        current: List<TranscriptMessage>,
+        speaker: String,
+        text: String,
+        isFinal: Boolean,
+        nowMs: Long
+    ): List<TranscriptMessage>? {
+        val last = current.lastOrNull()
+        if (last != null && last.speaker == speaker && !last.isFinal) {
+            if (!isFinal && text.isEmpty()) return null
+            val nextText = if (isFinal) text.ifBlank { last.text } else "${last.text}$text"
+            if (isFinal == last.isFinal && nextText == last.text) return null
+            val updated = ArrayList<TranscriptMessage>(current.size)
+            for (i in 0 until current.lastIndex) {
+                updated.add(current[i])
+            }
+            updated.add(
+                last.copy(
+                    text = nextText,
+                    isFinal = isFinal,
+                    timestampMs = nowMs
+                )
+            )
+            return updated
+        }
+
+        if (!isFinal && text.isEmpty()) return null
+        val newItem = TranscriptMessage(
+            id = "msg-${sequence.incrementAndGet()}",
+            speaker = speaker,
+            text = text,
+            isFinal = isFinal,
+            timestampMs = nowMs
+        )
+        val dropCount = (current.size + 1 - maxHistory).coerceAtLeast(0)
+        val updated = ArrayList<TranscriptMessage>(current.size + 1 - dropCount)
+        for (i in dropCount until current.size) {
+            updated.add(current[i])
+        }
+        updated.add(newItem)
+        return updated
+    }
+
+    companion object {
+        const val MAX_TRANSCRIPT_HISTORY = 60
+    }
+}
+
+/**
+ * Prevents flooding the floating WindowManager overlay on every partial transcript token
+ * while ensuring state transitions, approvals, errors, and final transcripts sync immediately.
+ */
+internal class OverlaySyncGate(
+    private val minPartialIntervalMs: Long = DEFAULT_PARTIAL_INTERVAL_MS,
+    private val minPartialDeltaChars: Int = DEFAULT_MIN_DELTA_CHARS
+) {
+    private var lastSyncedState: String? = null
+    private var lastSyncedTask: String? = null
+    private var lastSyncedAction: String? = null
+    private var lastSyncedMuted: Boolean? = null
+    private var lastSyncedApprovalId: String? = null
+    private var lastSyncedError: String? = null
+    private var lastSyncedTranscript: String? = null
+    private var lastTranscriptSyncMs: Long = -1L
+
+    fun shouldSync(
+        state: String,
+        task: String?,
+        action: String?,
+        transcript: String?,
+        isMuted: Boolean,
+        pendingApprovalId: String?,
+        errorText: String?,
+        nowMs: Long,
+        force: Boolean,
+        isTranscriptFinal: Boolean
+    ): Boolean {
+        val criticalChanged = force ||
+            state != lastSyncedState ||
+            task != lastSyncedTask ||
+            action != lastSyncedAction ||
+            isMuted != lastSyncedMuted ||
+            pendingApprovalId != lastSyncedApprovalId ||
+            errorText != lastSyncedError
+
+        val transcriptChanged = transcript != lastSyncedTranscript
+        val allowTranscriptSync = when {
+            !transcriptChanged -> false
+            isTranscriptFinal -> true
+            lastTranscriptSyncMs < 0L -> true
+            nowMs - lastTranscriptSyncMs >= minPartialIntervalMs &&
+                kotlin.math.abs((transcript?.length ?: 0) - (lastSyncedTranscript?.length ?: 0)) >= minPartialDeltaChars -> true
+            else -> false
+        }
+
+        if (!criticalChanged && !allowTranscriptSync) {
+            return false
+        }
+
+        lastSyncedState = state
+        lastSyncedTask = task
+        lastSyncedAction = action
+        lastSyncedMuted = isMuted
+        lastSyncedApprovalId = pendingApprovalId
+        lastSyncedError = errorText
+        if (transcriptChanged && (criticalChanged || allowTranscriptSync)) {
+            lastSyncedTranscript = transcript
+            lastTranscriptSyncMs = nowMs
+        }
+        return true
+    }
+
+    companion object {
+        const val DEFAULT_PARTIAL_INTERVAL_MS = 250L
+        const val DEFAULT_MIN_DELTA_CHARS = 8
+    }
+}
 
 data class LiveSessionSnapshot(
     val sessionId: String = "",
@@ -78,7 +206,6 @@ data class LiveSessionSnapshot(
     val transcripts: List<TranscriptMessage> = emptyList(),
     val recentAudits: List<AuditEntryDto> = emptyList(),
     val isMuted: Boolean = false,
-    val micLevel: Float = 0f,
     val isAgentSpeaking: Boolean = false,
     val lastError: String? = null,
     val voiceInputEnabled: Boolean = false,
@@ -114,6 +241,13 @@ class AgentOrchestrator @Inject constructor(
 
     private val _sessionState = MutableStateFlow(LiveSessionSnapshot())
     val sessionSnapshot: StateFlow<LiveSessionSnapshot> = _sessionState.asStateFlow()
+
+    /** Dedicated smoothed microphone telemetry stream decoupled from [sessionSnapshot]. */
+    val micLevel: StateFlow<Float> = audioEngine.micLevel
+
+    private val transcriptLock = Any()
+    private val transcriptReducer = TranscriptReducer()
+    private val overlaySyncGate = OverlaySyncGate()
 
     private var cachedAgentSettings = AgentSettings()
     private var cachedGeminiSettings = GeminiSettings()
@@ -171,14 +305,9 @@ class AgentOrchestrator @Inject constructor(
 
     private fun observeAudioState() {
         appScope.launch {
-            audioEngine.micLevel.collect { lvl ->
-                _sessionState.value = _sessionState.value.copy(micLevel = lvl)
-            }
-        }
-        appScope.launch {
             audioEngine.isMuted.collect { muted ->
                 _sessionState.value = _sessionState.value.copy(isMuted = muted)
-                syncOverlay()
+                syncOverlay(force = true)
             }
         }
         appScope.launch {
@@ -815,36 +944,47 @@ class AgentOrchestrator @Inject constructor(
     }
 
     private fun appendTranscript(speaker: String, text: String, isFinal: Boolean) {
-        val current = _sessionState.value.transcripts.toMutableList()
-        val last = current.lastOrNull()
-        if (last != null && last.speaker == speaker && !last.isFinal) {
-            current[current.lastIndex] = last.copy(
-                text = if (isFinal) text else "${last.text}$text",
+        val nowMs = System.currentTimeMillis()
+        val updated = synchronized(transcriptLock) {
+            val nextList = transcriptReducer.append(
+                current = _sessionState.value.transcripts,
+                speaker = speaker,
+                text = text,
                 isFinal = isFinal,
-                timestampMs = System.currentTimeMillis()
-            )
-        } else {
-            current.add(
-                TranscriptMessage(
-                    id = "${System.currentTimeMillis()}-${current.size}",
-                    speaker = speaker,
-                    text = text,
-                    isFinal = isFinal,
-                    timestampMs = System.currentTimeMillis()
-                )
-            )
+                nowMs = nowMs
+            ) ?: return@synchronized false
+            _sessionState.value = _sessionState.value.copy(transcripts = nextList)
+            true
         }
-        _sessionState.value = _sessionState.value.copy(transcripts = current.takeLast(60))
-        syncOverlay()
+        if (updated) {
+            syncOverlay(force = false, isTranscriptFinal = isFinal)
+        }
     }
 
-    private fun syncOverlay() {
+    private fun syncOverlay(force: Boolean = true, isTranscriptFinal: Boolean = false) {
         val snap = _sessionState.value
+        val transcript = snap.transcripts.lastOrNull()?.text
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (!overlaySyncGate.shouldSync(
+                state = snap.sessionState,
+                task = snap.currentInstruction,
+                action = snap.currentAction,
+                transcript = transcript,
+                isMuted = snap.isMuted,
+                pendingApprovalId = snap.pendingApproval?.requestId,
+                errorText = snap.lastError,
+                nowMs = nowMs,
+                force = force,
+                isTranscriptFinal = isTranscriptFinal
+            )
+        ) {
+            return
+        }
         overlayController.updateState(
             state = snap.sessionState,
             task = snap.currentInstruction,
             action = snap.currentAction,
-            transcript = snap.transcripts.lastOrNull()?.text,
+            transcript = transcript,
             isMuted = snap.isMuted,
             pendingApproval = snap.pendingApproval,
             errorText = snap.lastError

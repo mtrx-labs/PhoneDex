@@ -58,6 +58,12 @@ class MainViewModel @Inject constructor(
 
     private val _capabilities = MutableStateFlow(permissionManager.snapshot())
 
+    /**
+     * Dedicated microphone level telemetry stream, intentionally NOT combined into [uiState]
+     * so high-frequency audio updates only recompose the orb visualization composable.
+     */
+    val micLevel: StateFlow<Float> = orchestrator.micLevel
+
     private val settingsFlow = combine(
         combine(
             settingsRepository.apiKey,

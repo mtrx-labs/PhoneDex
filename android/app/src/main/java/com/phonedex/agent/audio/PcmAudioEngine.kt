@@ -30,6 +30,44 @@ import javax.inject.Singleton
 import kotlin.math.sqrt
 
 /**
+ * Throttles and smooths raw microphone RMS values for UI telemetry without affecting
+ * audio capture or PCM streaming rate.
+ */
+internal class MicLevelSmoother(
+    private val minIntervalMs: Long = DEFAULT_UI_UPDATE_INTERVAL_MS,
+    private val attackAlpha: Float = 0.45f,
+    private val releaseAlpha: Float = 0.18f,
+    private val epsilon: Float = 0.005f
+) {
+    private var smoothed = 0f
+    private var lastEmitMs = -1L
+
+    fun update(rawLevel: Float, nowMs: Long): Float? {
+        val target = rawLevel.coerceIn(0f, 1f)
+        val alpha = if (target > smoothed) attackAlpha else releaseAlpha
+        smoothed = (smoothed + alpha * (target - smoothed)).coerceIn(0f, 1f)
+        if (lastEmitMs >= 0L && nowMs - lastEmitMs < minIntervalMs) {
+            return null
+        }
+        val snapped = if (target == 0f && smoothed < epsilon) 0f else smoothed
+        smoothed = snapped
+        lastEmitMs = nowMs
+        return snapped
+    }
+
+    fun reset(): Float {
+        smoothed = 0f
+        lastEmitMs = -1L
+        return 0f
+    }
+
+    companion object {
+        // ~12.5 Hz (within 10-15 Hz UI telemetry budget)
+        const val DEFAULT_UI_UPDATE_INTERVAL_MS = 80L
+    }
+}
+
+/**
  * Full-duplex PCM audio engine:
  * - Captures 16 kHz 16-bit LE mono PCM with hardware AEC/NS when supported.
  * - Plays 24 kHz 16-bit LE mono PCM from Gemini Live with instant barge-in flush.
@@ -94,6 +132,7 @@ class PcmAudioEngine @Inject constructor(
 
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+    private val micLevelSmoother = MicLevelSmoother()
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -151,10 +190,15 @@ class PcmAudioEngine @Inject constructor(
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     if (_isMuted.value) {
+                        micLevelSmoother.reset()
                         _micLevel.value = 0f
                         onPcmChunk(silence)
                     } else {
-                        _micLevel.value = computeRmsNormalized(buffer, read)
+                        val rawLevel = computeRmsNormalized(buffer, read)
+                        val nowMs = System.nanoTime() / 1_000_000L
+                        micLevelSmoother.update(rawLevel, nowMs)?.let { smoothed ->
+                            _micLevel.value = smoothed
+                        }
                         onPcmChunk(buffer.copyOf(read))
                     }
                 }
@@ -165,6 +209,7 @@ class PcmAudioEngine @Inject constructor(
 
     fun stopCapture() {
         _isCapturing.value = false
+        micLevelSmoother.reset()
         _micLevel.value = 0f
         recordJob?.cancel()
         recordJob = null

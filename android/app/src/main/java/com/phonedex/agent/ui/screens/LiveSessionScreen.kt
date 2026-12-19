@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,8 +39,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,16 +53,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonedex.agent.gemini.ConnectionState
+import com.phonedex.agent.service.TranscriptMessage
 import com.phonedex.agent.ui.MainUiState
 import com.phonedex.agent.ui.components.ApprovalPromptCard
 import com.phonedex.agent.ui.components.InAppFloatingCapsule
 import com.phonedex.agent.ui.components.LiveAgentOrb
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveSessionScreen(
     state: MainUiState,
+    micLevelFlow: StateFlow<Float>,
     onStartLiveSession: () -> Unit,
     onStopSession: () -> Unit,
     onPauseSession: () -> Unit,
@@ -97,7 +104,7 @@ fun LiveSessionScreen(
                 )
                 Text(
                     text = session.screenSummary?.let {
-                        "${it.foregroundApp} • v${it.screenVersion} • ${it.elements.size} nodes"
+                        formatScreenSummaryHeader(it.foregroundApp, it.elements.size)
                     } ?: if (state.capabilities.accessibilityEnabled) {
                         "Accessibility active — waiting for screen snapshot"
                     } else {
@@ -208,7 +215,7 @@ fun LiveSessionScreen(
         ) {
             LiveAgentOrb(
                 sessionState = session.sessionState,
-                micLevel = session.micLevel,
+                micLevelFlow = micLevelFlow,
                 isSpeaking = session.isAgentSpeaking,
                 onPrimaryTap = {
                     if (isLive) onStopSession() else onStartLiveSession()
@@ -327,7 +334,24 @@ fun LiveSessionScreen(
         }
 
         // Rolling live transcript & plan steps
+        val listState = rememberLazyListState()
+        val isNearBottom by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                lastVisible.index >= info.totalItemsCount - 2
+            }
+        }
+        val lastTranscript = session.transcripts.lastOrNull()
+        val autoScrollKey = lastTranscript?.let { "${it.id}:${it.text.length}:${it.isFinal}" }
+        LaunchedEffect(autoScrollKey) {
+            if (session.transcripts.isEmpty() || !isNearBottom) return@LaunchedEffect
+            val targetIndex = (if (session.currentPlan != null) 1 else 0) + session.transcripts.lastIndex
+            listState.scrollToItem(targetIndex)
+        }
+
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -362,36 +386,7 @@ fun LiveSessionScreen(
             }
 
             items(session.transcripts, key = { it.id }) { turn ->
-                val isUser = turn.speaker == "user"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-                ) {
-                    Surface(
-                        color = if (isUser) PhoneDexColors.SurfaceElevated else PhoneDexColors.SurfaceDark,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isUser) PhoneDexColors.SkyAccent.copy(alpha = 0.4f) else PhoneDexColors.BorderHairline
-                        ),
-                        modifier = Modifier.fillMaxWidth(0.88f)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = if (isUser) "You" else "PhoneDex",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isUser) PhoneDexColors.SkyAccent else PhoneDexColors.MintAccent
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = turn.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = PhoneDexColors.TextPrimary
-                            )
-                        }
-                    }
-                }
+                TranscriptBubble(turn = turn)
             }
         }
 
@@ -446,6 +441,40 @@ fun LiveSessionScreen(
                     imageVector = Icons.Rounded.Send,
                     contentDescription = "Send instruction",
                     tint = PhoneDexColors.Obsidian
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranscriptBubble(turn: TranscriptMessage) {
+    val isUser = turn.speaker == "user"
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            color = if (isUser) PhoneDexColors.SurfaceElevated else PhoneDexColors.SurfaceDark,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                1.dp,
+                if (isUser) PhoneDexColors.SkyAccent.copy(alpha = 0.4f) else PhoneDexColors.BorderHairline
+            ),
+            modifier = Modifier.fillMaxWidth(0.88f)
+        ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = if (isUser) "You" else "PhoneDex",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isUser) PhoneDexColors.SkyAccent else PhoneDexColors.MintAccent
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = turn.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = PhoneDexColors.TextPrimary
                 )
             }
         }

@@ -26,10 +26,12 @@ import com.phonedex.agent.ui.MainUiState
 import com.phonedex.agent.ui.components.CapabilityBadgeRow
 import com.phonedex.agent.ui.components.LiveAgentOrb
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun HomeScreen(
     state: MainUiState,
+    micLevelFlow: StateFlow<Float>,
     onOpenLive: () -> Unit,
     onStartLiveSession: () -> Unit,
     onOpenPermissions: () -> Unit,
@@ -95,7 +97,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = session.screenSummary?.let {
-                            "${it.foregroundApp} • v${it.screenVersion} • ${it.elements.size} elements"
+                            formatScreenSummaryHeader(it.foregroundApp, it.elements.size)
                         } ?: if (caps.accessibilityEnabled) {
                             "Accessibility active — waiting for screen snapshot"
                         } else {
@@ -116,7 +118,7 @@ fun HomeScreen(
                 Spacer(Modifier.width(8.dp))
                 LiveAgentOrb(
                     sessionState = session.sessionState,
-                    micLevel = session.micLevel,
+                    micLevelFlow = micLevelFlow,
                     isSpeaking = session.isAgentSpeaking,
                     onPrimaryTap = onStartLiveSession
                 )

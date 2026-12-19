@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,8 +53,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.phonedex.agent.core.ConfirmationRequestDto
 import com.phonedex.agent.ui.theme.PhoneDexColors
+import kotlinx.coroutines.flow.StateFlow
 
 fun stateColor(state: String): Color = when (state) {
     "listening", "wake_listening" -> PhoneDexColors.MintAccent
@@ -68,14 +71,14 @@ fun stateColor(state: String): Color = when (state) {
 @Composable
 fun LiveAgentOrb(
     sessionState: String,
-    micLevel: Float,
+    micLevelFlow: StateFlow<Float>,
     isSpeaking: Boolean,
     onPrimaryTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeColor = stateColor(sessionState)
     val transition = rememberInfiniteTransition(label = "orb")
-    val pulse by transition.animateFloat(
+    val pulse = transition.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
@@ -84,7 +87,6 @@ fun LiveAgentOrb(
         ),
         label = "pulse"
     )
-    val dynamicBoost = 1f + (micLevel * 0.25f) + if (isSpeaking) 0.08f else 0f
 
     Box(
         contentAlignment = Alignment.Center,
@@ -93,21 +95,19 @@ fun LiveAgentOrb(
             .clip(CircleShape)
             .clickable(onClick = onPrimaryTap)
     ) {
+        // Isolated telemetry halo: only this composable collects micLevelFlow so
+        // microphone updates never recompose the outer orb label or parent screens.
+        LiveMicTelemetryHalo(
+            micLevelFlow = micLevelFlow,
+            activeColor = activeColor,
+            isSpeaking = isSpeaking,
+            pulse = pulse
+        )
         Canvas(modifier = Modifier.size(136.dp)) {
             val baseR = size.minDimension / 2f
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        activeColor.copy(alpha = 0.30f),
-                        activeColor.copy(alpha = 0.05f),
-                        Color.Transparent
-                    )
-                ),
-                radius = baseR * pulse * dynamicBoost
-            )
-            drawCircle(
                 color = activeColor.copy(alpha = 0.55f),
-                radius = baseR * 0.72f * pulse,
+                radius = baseR * 0.72f * pulse.value,
                 style = Stroke(width = 3.dp.toPx())
             )
             drawCircle(
@@ -122,11 +122,7 @@ fun LiveAgentOrb(
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                imageVector = if (sessionState == "idle" || sessionState == "stopped") {
-                    Icons.Rounded.Mic
-                } else {
-                    Icons.Rounded.Mic
-                },
+                imageVector = Icons.Rounded.Mic,
                 contentDescription = "Toggle live agent session",
                 tint = activeColor,
                 modifier = Modifier.size(28.dp)
@@ -138,6 +134,30 @@ fun LiveAgentOrb(
                 color = activeColor
             )
         }
+    }
+}
+
+@Composable
+private fun LiveMicTelemetryHalo(
+    micLevelFlow: StateFlow<Float>,
+    activeColor: Color,
+    isSpeaking: Boolean,
+    pulse: State<Float>
+) {
+    val micLevel by micLevelFlow.collectAsStateWithLifecycle()
+    val dynamicBoost = 1f + (micLevel.coerceIn(0f, 1f) * 0.25f) + if (isSpeaking) 0.08f else 0f
+    Canvas(modifier = Modifier.size(136.dp)) {
+        val baseR = size.minDimension / 2f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    activeColor.copy(alpha = 0.30f),
+                    activeColor.copy(alpha = 0.05f),
+                    Color.Transparent
+                )
+            ),
+            radius = baseR * pulse.value * dynamicBoost
+        )
     }
 }
 
