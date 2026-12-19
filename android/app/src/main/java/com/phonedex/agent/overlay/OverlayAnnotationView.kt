@@ -10,73 +10,88 @@ import android.view.View
 import com.phonedex.agent.core.VisualAnnotationDto
 
 /**
- * Lightweight, non-touchable canvas layer drawing visual annotations over the target screen:
- * - Target element bounding frame + label pill
- * - Tap point crosshair & ring
- * - Active input highlight
- * - Scroll direction indicator
- * - Completed interaction confirmation flash
+ * Lightweight, non-touchable canvas layer drawing precise, unobtrusive annotations over the
+ * target screen: thin signal-lime outlines for the selected/active target, small tap markers,
+ * minimal action labels, and a distinct restrained treatment for completed interactions.
+ * The underlying app remains fully readable.
  */
 class OverlayAnnotationView(context: Context) : View(context) {
 
     private var annotations: List<VisualAnnotationDto> = emptyList()
+    private val density = resources.displayMetrics.density
 
-    private val targetBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+    private val accent = Color.parseColor("#C4F36B")
+    private val accentAlphaFill = Color.parseColor("#14C4F36B")
+    private val completed = Color.parseColor("#A9D47A")
+    private val completedAlphaFill = Color.parseColor("#10A9D47A")
+    private val labelBg = Color.parseColor("#F2111310")
+    private val labelBorder = Color.parseColor("#99C4F36B")
+    private val labelText = Color.parseColor("#F0F0E8")
+    private val completedBorder = Color.parseColor("#80A9D47A")
+    private val warning = Color.parseColor("#D9AE63")
+
+    private val selectedStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 1.5f * density
     }
-
-    private val targetFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#1A38BDF8")
+    private val selectedFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accentAlphaFill
         style = Paint.Style.FILL
     }
-
-    private val activeInputPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2DD4BF")
+    private val completedStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = completed
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 1.5f * density
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
     }
-
-    private val completedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#34D399")
+    private val completedFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = completedAlphaFill
+        style = Paint.Style.FILL
+    }
+    private val executingStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 2f * density
     }
-
-    private val tapRingOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#AA38BDF8")
+    private val tapRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 1.5f * density
+        alpha = 220
     }
-
     private val tapDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+        color = accent
         style = Paint.Style.FILL
     }
-
-    private val scrollLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FBBF24")
-        style = Paint.Style.STROKE
-        strokeWidth = 6f
-        pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
+    private val markerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
+        style = Paint.Style.FILL
     }
-
+    private val scrollStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accent
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        strokeCap = Paint.Cap.ROUND
+        alpha = 210
+    }
     private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E60F172A")
+        color = labelBg
         style = Paint.Style.FILL
     }
-
     private val labelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+        color = labelBorder
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 1f * density
+    }
+    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = labelText
+        textSize = 10f * density
+        isFakeBoldText = false
     }
 
-    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F8FAFC")
-        textSize = 32f
-        isFakeBoldText = true
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     fun updateAnnotations(items: List<VisualAnnotationDto>) {
@@ -86,64 +101,117 @@ class OverlayAnnotationView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (annotations.isEmpty()) return
+        if (annotations.isEmpty() || width == 0 || height == 0) return
+        val corner = 4f * density
 
         for (item in annotations) {
             when (item.kind) {
                 "target_element" -> {
                     item.bounds?.let { b ->
                         val rect = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-                        canvas.drawRoundRect(rect, 18f, 18f, targetFillPaint)
-                        canvas.drawRoundRect(rect, 18f, 18f, targetBoxPaint)
-                        drawLabelPill(canvas, item.label, rect.left, (rect.top - 14f).coerceAtLeast(48f))
+                        if (rect.width() <= 0f || rect.height() <= 0f) return@let
+                        canvas.drawRoundRect(rect, corner, corner, selectedFill)
+                        canvas.drawRoundRect(rect, corner, corner, selectedStroke)
+                        // Small corner target marker keeps the frame readable without heavy chrome.
+                        canvas.drawCircle(rect.left, rect.top, 2.5f * density, markerDot)
+                        drawLabelPill(canvas, item.label, rect.left, rect.top - 4f * density)
                     }
                 }
                 "active_input" -> {
                     item.bounds?.let { b ->
                         val rect = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-                        canvas.drawRoundRect(rect, 18f, 18f, activeInputPaint)
-                        drawLabelPill(canvas, item.label.ifBlank { "Typing" }, rect.left, (rect.top - 14f).coerceAtLeast(48f))
+                        if (rect.width() <= 0f || rect.height() <= 0f) return@let
+                        canvas.drawRoundRect(rect, corner, corner, selectedFill)
+                        canvas.drawRoundRect(rect, corner, corner, executingStroke)
+                        canvas.drawCircle(rect.left, rect.top, 2.5f * density, markerDot)
+                        drawLabelPill(
+                            canvas,
+                            item.label.ifBlank { "Typing" },
+                            rect.left,
+                            rect.top - 4f * density
+                        )
                     }
                 }
                 "completed_highlight" -> {
                     item.bounds?.let { b ->
                         val rect = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-                        canvas.drawRoundRect(rect, 18f, 18f, completedPaint)
+                        if (rect.width() <= 0f || rect.height() <= 0f) return@let
+                        // Completed uses a restrained green dashed outline, visually distinct from
+                        // the lime selected/executing treatment and without a fill wash.
+                        canvas.drawRoundRect(rect, corner, corner, completedStroke)
+                        if (item.label.isNotBlank()) {
+                            drawLabelPill(canvas, item.label, rect.left, rect.top - 4f * density, completed = true)
+                        }
                     }
                 }
                 "tap_point" -> {
                     val cx = (item.x ?: 0).toFloat()
                     val cy = (item.y ?: 0).toFloat()
-                    canvas.drawCircle(cx, cy, 34f, tapRingOuter)
-                    canvas.drawCircle(cx, cy, 12f, tapDot)
+                    canvas.drawCircle(cx, cy, 10f * density, tapRing)
+                    canvas.drawCircle(cx, cy, 3f * density, tapDot)
+                    if (item.label.isNotBlank()) {
+                        drawLabelPill(canvas, item.label, cx + 12f * density, cy - 10f * density)
+                    }
                 }
                 "scroll_indicator" -> {
                     val cx = item.bounds?.let { (it.left + it.right) / 2f } ?: (width / 2f)
                     val cy = item.bounds?.let { (it.top + it.bottom) / 2f } ?: (height / 2f)
-                    val delta = 160f
+                    val delta = 28f * density
+                    val arrow = 4f * density
                     when (item.direction) {
-                        "down" -> canvas.drawLine(cx, cy + delta, cx, cy - delta, scrollLinePaint)
-                        "up" -> canvas.drawLine(cx, cy - delta, cx, cy + delta, scrollLinePaint)
-                        "right" -> canvas.drawLine(cx + delta, cy, cx - delta, cy, scrollLinePaint)
-                        else -> canvas.drawLine(cx - delta, cy, cx + delta, cy, scrollLinePaint)
+                        "down" -> {
+                            canvas.drawLine(cx, cy - delta, cx, cy + delta, scrollStroke)
+                            canvas.drawLine(cx, cy + delta, cx - arrow, cy + delta - arrow, scrollStroke)
+                            canvas.drawLine(cx, cy + delta, cx + arrow, cy + delta - arrow, scrollStroke)
+                        }
+                        "up" -> {
+                            canvas.drawLine(cx, cy + delta, cx, cy - delta, scrollStroke)
+                            canvas.drawLine(cx, cy - delta, cx - arrow, cy - delta + arrow, scrollStroke)
+                            canvas.drawLine(cx, cy - delta, cx + arrow, cy - delta + arrow, scrollStroke)
+                        }
+                        "right" -> {
+                            canvas.drawLine(cx - delta, cy, cx + delta, cy, scrollStroke)
+                            canvas.drawLine(cx + delta, cy, cx + delta - arrow, cy - arrow, scrollStroke)
+                            canvas.drawLine(cx + delta, cy, cx + delta - arrow, cy + arrow, scrollStroke)
+                        }
+                        else -> {
+                            canvas.drawLine(cx + delta, cy, cx - delta, cy, scrollStroke)
+                            canvas.drawLine(cx - delta, cy, cx - delta + arrow, cy - arrow, scrollStroke)
+                            canvas.drawLine(cx - delta, cy, cx - delta + arrow, cy + arrow, scrollStroke)
+                        }
                     }
-                    drawLabelPill(canvas, "Scroll ${item.direction ?: ""}", cx - 90f, cy - delta - 20f)
+                    if (item.label.isNotBlank()) {
+                        val label = if (item.direction.isNullOrBlank()) item.label else "${item.label} ${item.direction}"
+                        drawLabelPill(canvas, label, cx - 18f * density, cy - delta - 10f * density)
+                    }
                 }
             }
         }
     }
 
-    private fun drawLabelPill(canvas: Canvas, rawText: String, anchorX: Float, anchorBottomY: Float) {
-        val text = rawText.trim().take(36)
+    private fun drawLabelPill(
+        canvas: Canvas,
+        rawText: String,
+        anchorX: Float,
+        anchorBottomY: Float,
+        completed: Boolean = false
+    ) {
+        val text = rawText.trim().replace('\n', ' ').take(28)
         if (text.isEmpty()) return
-        val padH = 18f
-        val padV = 10f
+        val padH = 6f * density
+        val padV = 3f * density
+        val textH = labelTextPaint.textSize
         val textW = labelTextPaint.measureText(text)
-        val left = anchorX.coerceIn(16f, (width - textW - padH * 2 - 16f).coerceAtLeast(16f))
-        val top = (anchorBottomY - 42f - padV).coerceAtLeast(16f)
-        val pillRect = RectF(left, top, left + textW + padH * 2, top + 42f + padV)
-        canvas.drawRoundRect(pillRect, 20f, 20f, labelBgPaint)
-        canvas.drawRoundRect(pillRect, 20f, 20f, labelBorderPaint)
-        canvas.drawText(text, left + padH, top + 34f, labelTextPaint)
+        val pillH = textH + padV * 2
+        val pillW = textW + padH * 2
+        val margin = 4f * density
+        val left = anchorX.coerceIn(margin, (width - pillW - margin).coerceAtLeast(margin))
+        val top = (anchorBottomY - pillH).coerceIn(margin, (height - pillH - margin).coerceAtLeast(margin))
+        val pillRect = RectF(left, top, left + pillW, top + pillH)
+        val radius = 3f * density
+        canvas.drawRoundRect(pillRect, radius, radius, labelBgPaint)
+        labelBorderPaint.color = if (completed) completedBorder else labelBorder
+        canvas.drawRoundRect(pillRect, radius, radius, labelBorderPaint)
+        canvas.drawText(text, left + padH, top + padV - labelTextPaint.fontMetrics.ascent, labelTextPaint)
     }
 }

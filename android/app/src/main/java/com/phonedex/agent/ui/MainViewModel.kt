@@ -60,7 +60,7 @@ class MainViewModel @Inject constructor(
 
     /**
      * Dedicated microphone level telemetry stream, intentionally NOT combined into [uiState]
-     * so high-frequency audio updates only recompose the orb visualization composable.
+     * so high-frequency audio updates only recompose the microphone telemetry composable.
      */
     val micLevel: StateFlow<Float> = orchestrator.micLevel
 

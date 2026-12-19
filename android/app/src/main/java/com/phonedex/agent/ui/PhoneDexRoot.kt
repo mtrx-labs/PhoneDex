@@ -1,21 +1,39 @@
 package com.phonedex.agent.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -27,12 +45,15 @@ import com.phonedex.agent.ui.screens.ExecutionHistoryScreen
 import com.phonedex.agent.ui.screens.GeminiConfigScreen
 import com.phonedex.agent.ui.screens.HistoryScreen
 import com.phonedex.agent.ui.screens.HomeScreen
+import com.phonedex.agent.ui.screens.HairlineDivider
 import com.phonedex.agent.ui.screens.LiveSessionScreen
 import com.phonedex.agent.ui.screens.PermissionsScreen
 import com.phonedex.agent.ui.screens.SecuritySettingsScreen
 import com.phonedex.agent.ui.screens.SettingsHubScreen
 import com.phonedex.agent.ui.screens.WakeWordConfigScreen
-import com.phonedex.agent.ui.theme.PhoneDexColors
+import com.phonedex.agent.ui.theme.CapsLabelStyle
+import com.phonedex.agent.ui.theme.LocalReducedMotion
+import com.phonedex.agent.ui.theme.PhoneDexTheme
 
 object Routes {
     const val HOME = "home"
@@ -67,67 +88,66 @@ fun PhoneDexRoot(
     viewModel: MainViewModel,
     onRequestRuntimePermissions: () -> Unit
 ) {
+    val colors = PhoneDexTheme.colors
+    val reducedMotion = LocalReducedMotion.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
     val showBottomBar = bottomTabs.any { it.route == currentRoute }
 
+    fun switchTab(route: String) {
+        if (route == currentRoute) return
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun exitLive() {
+        navController.navigate(Routes.HOME) {
+            popUpTo(Routes.HOME) { inclusive = false }
+            launchSingleTop = true
+        }
+    }
+
     Scaffold(
-        containerColor = PhoneDexColors.Obsidian,
+        containerColor = colors.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(
-                    containerColor = PhoneDexColors.SurfaceDark,
-                    contentColor = PhoneDexColors.TextPrimary
-                ) {
-                    bottomTabs.forEach { tab ->
-                        val selected = currentRoute == tab.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = PhoneDexColors.Obsidian,
-                                selectedTextColor = PhoneDexColors.SkyAccent,
-                                indicatorColor = PhoneDexColors.SkyAccent,
-                                unselectedIconColor = PhoneDexColors.TextSecondary,
-                                unselectedTextColor = PhoneDexColors.TextSecondary
-                            )
-                        )
-                    }
-                }
+                PhoneDexBottomBar(
+                    currentRoute = currentRoute,
+                    onSelect = ::switchTab
+                )
             }
         }
     ) { innerPadding ->
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = {
+                if (reducedMotion) EnterTransition.None else fadeIn(tween(160))
+            },
+            exitTransition = {
+                if (reducedMotion) ExitTransition.None else fadeOut(tween(120))
+            }
         ) {
             composable(Routes.HOME) {
                 HomeScreen(
                     state = state,
-                    micLevelFlow = viewModel.micLevel,
-                    onOpenLive = { navController.navigate(Routes.LIVE) { launchSingleTop = true } },
+                    onOpenLive = { switchTab(Routes.LIVE) },
                     onStartLiveSession = {
                         viewModel.startLiveSession(withVoice = true)
-                        navController.navigate(Routes.LIVE) { launchSingleTop = true }
+                        switchTab(Routes.LIVE)
                     },
                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
                     onOpenGeminiConfig = { navController.navigate(Routes.GEMINI) },
-                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                    onOpenHistory = { navController.navigate(Routes.HISTORY) }
+                    onOpenSettings = { switchTab(Routes.SETTINGS) },
+                    onOpenHistory = { switchTab(Routes.HISTORY) },
+                    onOpenWakeWordConfig = { navController.navigate(Routes.WAKE_WORD) }
                 )
             }
             composable(Routes.LIVE) {
@@ -139,6 +159,7 @@ fun PhoneDexRoot(
                     onPauseSession = { viewModel.pauseSession() },
                     onResumeSession = { viewModel.resumeSession() },
                     onToggleMute = { viewModel.toggleMute() },
+                    onInterruptTask = { viewModel.interruptTask() },
                     onToggleWakeWord = {
                         if (state.session.wakeWordActive) viewModel.stopWakeWordListener()
                         else viewModel.startWakeWordListener()
@@ -147,14 +168,16 @@ fun PhoneDexRoot(
                     onApprove = { id, approved -> viewModel.respondApproval(id, approved) },
                     onAnswerClarification = { viewModel.answerClarification(it) },
                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
-                    onOpenGeminiConfig = { navController.navigate(Routes.GEMINI) }
+                    onOpenGeminiConfig = { navController.navigate(Routes.GEMINI) },
+                    onExit = ::exitLive
                 )
             }
             composable(Routes.HISTORY) {
                 HistoryScreen(
                     conversations = state.savedConversations,
+                    executions = state.savedExecutions,
                     onClear = { viewModel.clearConversations() },
-                    onOpenLive = { navController.navigate(Routes.LIVE) { launchSingleTop = true } }
+                    onOpenLive = { switchTab(Routes.LIVE) }
                 )
             }
             composable(Routes.SETTINGS) {
@@ -230,6 +253,76 @@ fun PhoneDexRoot(
                     onRefresh = { viewModel.refreshCapabilities() },
                     onBack = { navController.popBackStack() }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneDexBottomBar(
+    currentRoute: String,
+    onSelect: (String) -> Unit
+) {
+    val colors = PhoneDexTheme.colors
+    Surface(
+        color = colors.surface,
+        contentColor = colors.textPrimary,
+        tonalElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HairlineDivider()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 8.dp)
+            ) {
+                bottomTabs.forEach { tab ->
+                    val selected = currentRoute == tab.route
+                    val tint = if (selected) colors.accent else colors.textSecondary
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = { onSelect(tab.route) }
+                            )
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.TopCenter,
+                            modifier = Modifier.width(32.dp).height(22.dp)
+                        ) {
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(16.dp)
+                                        .height(2.dp)
+                                        .background(colors.accent, RoundedCornerShape(1.dp))
+                                )
+                            }
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .width(19.dp)
+                                    .height(19.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.label.uppercase(),
+                            style = CapsLabelStyle,
+                            color = tint
+                        )
+                    }
+                }
             }
         }
     }

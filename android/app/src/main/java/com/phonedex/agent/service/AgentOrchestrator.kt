@@ -332,6 +332,7 @@ class AgentOrchestrator @Inject constructor(
             override fun onToggleMuteClicked() = toggleMute()
             override fun onApprovalDecision(requestId: String, approved: Boolean) =
                 respondToApproval(requestId, approved)
+            override fun onInterruptClicked() = interruptCurrentTask()
         })
     }
 
@@ -1061,7 +1062,9 @@ class AgentOrchestrator @Inject constructor(
             transcript = transcript,
             isMuted = snap.isMuted,
             pendingApproval = snap.pendingApproval,
-            errorText = snap.lastError
+            errorText = snap.lastError,
+            planSteps = snap.currentPlan?.steps ?: emptyList(),
+            activeStepIndex = snap.currentPlan?.activeStepIndex
         )
     }
 

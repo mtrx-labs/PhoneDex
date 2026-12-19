@@ -1,25 +1,38 @@
 package com.phonedex.agent.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phonedex.agent.ui.ExecutionOutcome
 import com.phonedex.agent.ui.MainUiState
-import com.phonedex.agent.ui.theme.PhoneDexColors
+import com.phonedex.agent.ui.components.QuietTextAction
+import com.phonedex.agent.ui.components.StatusBadge
+import com.phonedex.agent.ui.components.StatusDot
+import com.phonedex.agent.ui.components.phaseColor
+import com.phonedex.agent.ui.executionOutcome
+import com.phonedex.agent.ui.executionOutcomeTone
+import com.phonedex.agent.ui.executionSessionDurationMs
+import com.phonedex.agent.ui.theme.CapsLabelStyle
+import com.phonedex.agent.ui.theme.MonoMetaStyle
+import com.phonedex.agent.ui.theme.PhoneDexTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,141 +43,182 @@ fun ExecutionHistoryScreen(
     onClear: () -> Unit,
     onBack: () -> Unit
 ) {
-    val formatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
-    val records = state.savedExecutions
+    val colors = PhoneDexTheme.colors
+    val formatter = remember { SimpleDateFormat("MMM d · HH:mm:ss", Locale.getDefault()) }
+    val records = remember(state.savedExecutions) {
+        state.savedExecutions.sortedByDescending { it.timestampMs }
+    }
+    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val audits = state.session.recentAudits
 
     ScrollScreen {
         ScreenHeader(
-            title = "Execution History",
-            subtitle = "${records.size} recorded actions and policy decisions",
+            title = "Executions",
+            subtitle = if (records.isEmpty()) {
+                "Recorded actions and policy decisions"
+            } else {
+                "${records.size} recorded actions · ${records.map { it.sessionId }.distinct().size} sessions"
+            },
             onBack = onBack,
             trailing = {
                 if (records.isNotEmpty()) {
-                    TextButton(onClick = onClear) {
-                        Text("Clear", color = PhoneDexColors.CoralError)
-                    }
+                    QuietTextAction(
+                        text = "Clear",
+                        onClick = onClear,
+                        tone = colors.error
+                    )
                 }
             }
         )
 
-        if (records.isEmpty() && state.session.recentAudits.isEmpty()) {
+        if (records.isEmpty() && audits.isEmpty()) {
             EmptyState(
                 title = "No executions recorded",
-                detail = "Actions performed by the agent and their policy decisions will appear here for audit."
+                detail = "Actions performed by the agent, their policy decisions, and verification outcomes will appear here for audit."
             )
-        } else {
-            records.forEach { record ->
-                val successColor = when (record.success) {
-                    true -> PhoneDexColors.EmeraldSuccess
-                    false -> PhoneDexColors.CoralError
-                    null -> PhoneDexColors.TextSecondary
-                }
-                Surface(
-                    color = PhoneDexColors.SurfaceDark,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (record.success == false) PhoneDexColors.CoralError.copy(alpha = 0.4f)
-                        else PhoneDexColors.BorderHairline
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    androidx.compose.foundation.layout.Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = record.category.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PhoneDexColors.SkyAccent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = formatter.format(Date(record.timestampMs)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PhoneDexColors.TextMuted
-                            )
+        }
+
+        if (records.isNotEmpty()) {
+            SectionTitle("Recorded executions")
+            records.forEachIndexed { index, record ->
+                val outcome = executionOutcome(record)
+                val tone = phaseColor(executionOutcomeTone(outcome))
+                val expanded = expandedId == record.id
+                val spanMs = executionSessionDurationMs(records, record.sessionId)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) {
+                            expandedId = if (expanded) null else record.id
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = record.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = PhoneDexColors.TextPrimary
+                        .padding(vertical = 10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        StatusDot(
+                            color = tone,
+                            size = 7.dp,
+                            modifier = Modifier.padding(top = 5.dp)
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = record.details,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = PhoneDexColors.TextSecondary
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            record.policyDecision?.let {
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "policy: $it",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = PhoneDexColors.AmberCaution
+                                    text = record.category.replace('_', ' ').uppercase(),
+                                    style = CapsLabelStyle,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = formatter.format(Date(record.timestampMs)),
+                                    style = MonoMetaStyle,
+                                    color = colors.textMuted
                                 )
                             }
-                            record.success?.let {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = record.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = record.details,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusBadge(
+                                    label = outcome.label,
+                                    tone = tone,
+                                    live = false
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = if (it) "success" else "failed",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = successColor
+                                    text = buildList {
+                                        record.policyDecision?.takeIf { it.isNotBlank() }?.let { add("policy $it") }
+                                        record.foregroundApp?.takeIf { it.isNotBlank() }?.let { add("app $it") }
+                                        record.screenVersion?.let { add("screen v$it") }
+                                        spanMs?.let { add("session ${it / 1000}s") }
+                                    }.joinToString(" · ").ifBlank { "no extra metadata" },
+                                    style = MonoMetaStyle,
+                                    color = colors.textMuted,
+                                    maxLines = if (expanded) 3 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                            record.foregroundApp?.let {
+                            if (record.success == false) {
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "app: $it",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = PhoneDexColors.TextMuted
+                                    text = "FAILED · review error context in details above",
+                                    style = CapsLabelStyle,
+                                    color = colors.error
                                 )
                             }
                         }
                     }
+                }
+                if (index != records.lastIndex) {
+                    HairlineDivider()
                 }
             }
         }
 
-        if (state.session.recentAudits.isNotEmpty()) {
-            SectionTitle("Current Session Audit Trail", modifier = Modifier.padding(top = 4.dp))
-            state.session.recentAudits.forEach { entry ->
-                SectionCard {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+        if (audits.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            SectionTitle("Current session audit trail")
+            audits.forEachIndexed { index, entry ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "${entry.category} • ${entry.title}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PhoneDexColors.SkyAccent
+                            text = entry.category.replace('_', ' ').uppercase(),
+                            style = CapsLabelStyle,
+                            color = colors.textMuted,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = entry.timestamp,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PhoneDexColors.TextMuted
+                            style = MonoMetaStyle,
+                            color = colors.textMuted
                         )
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = entry.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = entry.details,
                         style = MaterialTheme.typography.bodySmall,
-                        color = PhoneDexColors.TextSecondary
+                        color = colors.textSecondary
                     )
-                    if (entry.policyDecision != null || entry.success != null) {
-                        Spacer(Modifier.height(3.dp))
+                    val meta = listOfNotNull(
+                        entry.foregroundApp?.takeIf { it.isNotBlank() }?.let { "app $it" },
+                        entry.policyDecision?.takeIf { it.isNotBlank() }?.let { "policy $it" },
+                        entry.success?.let { if (it) "success" else "failed" }
+                    )
+                    if (meta.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = listOfNotNull(
-                                entry.policyDecision?.let { "policy: $it" },
-                                entry.success?.let { if (it) "success" else "failed" }
-                            ).joinToString(" • "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PhoneDexColors.TextMuted
+                            text = meta.joinToString(" · "),
+                            style = MonoMetaStyle,
+                            color = if (entry.success == false) colors.error else colors.textMuted
                         )
                     }
+                }
+                if (index != audits.lastIndex) {
+                    HairlineDivider()
                 }
             }
         }
