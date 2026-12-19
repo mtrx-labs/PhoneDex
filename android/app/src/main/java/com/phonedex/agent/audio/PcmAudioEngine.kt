@@ -3,6 +3,7 @@ package com.phonedex.agent.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -11,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.util.Log
 import com.phonedex.agent.di.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -68,6 +70,42 @@ internal class MicLevelSmoother(
 }
 
 /**
+ * Decides whether captured microphone PCM should be replaced with silence to prevent
+ * the agent's own loudspeaker output from looping back into Gemini Live as user speech.
+ * External headsets/Bluetooth keep full-duplex barge-in active.
+ */
+internal class SpeakerEchoGate(
+    private val echoTailMs: Long = DEFAULT_ECHO_TAIL_MS
+) {
+    @Volatile
+    private var lastPlaybackEndMs: Long = -1L
+
+    fun onPlaybackEnded(nowMs: Long) {
+        lastPlaybackEndMs = nowMs
+    }
+
+    fun onPlaybackFlushed() {
+        lastPlaybackEndMs = -1L
+    }
+
+    fun shouldSuppress(
+        isPlaying: Boolean,
+        hasHeadsetOutput: Boolean,
+        nowMs: Long
+    ): Boolean {
+        if (hasHeadsetOutput) return false
+        if (isPlaying) return true
+        val endedAt = lastPlaybackEndMs
+        return endedAt >= 0L && (nowMs - endedAt) < echoTailMs
+    }
+
+    companion object {
+        // Covers AudioTrack hardware buffer drain + room decay after final write()
+        const val DEFAULT_ECHO_TAIL_MS = 350L
+    }
+}
+
+/**
  * Full-duplex PCM audio engine:
  * - Captures 16 kHz 16-bit LE mono PCM with hardware AEC/NS when supported.
  * - Plays 24 kHz 16-bit LE mono PCM from Gemini Live with instant barge-in flush.
@@ -80,11 +118,51 @@ class PcmAudioEngine @Inject constructor(
     private val scope = CoroutineScope(ioDispatcher)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var previousAudioMode: Int? = null
+    private val echoGate = SpeakerEchoGate()
+
+    private fun enterCommunicationMode() {
+        val am = audioManager ?: return
+        if (previousAudioMode == null) {
+            previousAudioMode = am.mode
+        }
+        runCatching {
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+        }.onFailure { Log.w(TAG, "Unable to set MODE_IN_COMMUNICATION", it) }
+    }
+
+    private fun exitCommunicationMode() {
+        val am = audioManager ?: return
+        val prev = previousAudioMode ?: return
+        previousAudioMode = null
+        runCatching { am.mode = prev }
+    }
+
+    private fun hasHeadsetOutput(): Boolean {
+        val am = audioManager ?: return false
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+            ?: return false
+        return outputs.any { dev ->
+            when (dev.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_USB_DEVICE -> true
+                else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        }
+    }
 
     private fun requestAudioFocus(): Boolean {
+        enterCommunicationMode()
         val am = audioManager ?: return true
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -113,6 +191,7 @@ class PcmAudioEngine @Inject constructor(
         val request = audioFocusRequest ?: return
         audioFocusRequest = null
         runCatching { audioManager?.abandonAudioFocusRequest(request) }
+        exitCommunicationMode()
     }
 
     private var recordJob: Job? = null
@@ -189,13 +268,18 @@ class PcmAudioEngine @Inject constructor(
             while (isActive && _isCapturing.value) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    if (_isMuted.value) {
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    val suppressForEcho = echoGate.shouldSuppress(
+                        isPlaying = _isPlaying.value,
+                        hasHeadsetOutput = hasHeadsetOutput(),
+                        nowMs = nowMs
+                    )
+                    if (_isMuted.value || suppressForEcho) {
                         micLevelSmoother.reset()
                         _micLevel.value = 0f
                         onPcmChunk(silence)
                     } else {
                         val rawLevel = computeRmsNormalized(buffer, read)
-                        val nowMs = System.nanoTime() / 1_000_000L
                         micLevelSmoother.update(rawLevel, nowMs)?.let { smoothed ->
                             _micLevel.value = smoothed
                         }
@@ -240,7 +324,7 @@ class PcmAudioEngine @Inject constructor(
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -268,9 +352,11 @@ class PcmAudioEngine @Inject constructor(
                     track.write(chunk, 0, chunk.size)
                 }.onFailure { Log.w(TAG, "AudioTrack write failed", it) }
                 if (playbackQueue.isEmpty) {
+                    echoGate.onPlaybackEnded(System.nanoTime() / 1_000_000L)
                     _isPlaying.value = false
                 }
             }
+            echoGate.onPlaybackEnded(System.nanoTime() / 1_000_000L)
             _isPlaying.value = false
         }
     }
@@ -288,6 +374,7 @@ class PcmAudioEngine @Inject constructor(
         while (playbackQueue.tryReceive().isSuccess) {
             // drain buffered audio chunks
         }
+        echoGate.onPlaybackFlushed()
         _isPlaying.value = false
         runCatching {
             audioTrack?.pause()

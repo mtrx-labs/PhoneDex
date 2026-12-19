@@ -49,12 +49,16 @@ class MainActivity : ComponentActivity() {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            viewModel.refreshCapabilities()
+                        when (event) {
+                            Lifecycle.Event.ON_START -> viewModel.setAppInForeground(true)
+                            Lifecycle.Event.ON_RESUME -> viewModel.refreshCapabilities()
+                            Lifecycle.Event.ON_STOP -> viewModel.setAppInForeground(false)
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
+                        viewModel.setAppInForeground(false)
                         lifecycleOwner.lifecycle.removeObserver(observer)
                     }
                 }

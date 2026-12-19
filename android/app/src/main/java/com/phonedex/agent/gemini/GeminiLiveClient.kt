@@ -210,6 +210,11 @@ class GeminiLiveClient @Inject constructor(
             _events.tryEmit(GeminiLiveEvent.Disconnected)
             return
         }
+        if (isNonRetryableDisconnect(reason)) {
+            _connectionState.value = ConnectionState.ERROR
+            _events.tryEmit(GeminiLiveEvent.Error(reason, fatal = true))
+            return
+        }
         if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
             _connectionState.value = ConnectionState.ERROR
             _events.tryEmit(GeminiLiveEvent.Error("Connection lost: $reason", fatal = true))
@@ -243,6 +248,16 @@ class GeminiLiveClient @Inject constructor(
         private const val TAG = "GeminiLiveClient"
         private const val MAX_RECONNECT_ATTEMPTS = 5
         internal const val API_KEY_HEADER = GeminiLiveProtocol.API_KEY_HEADER
+
+        internal fun isNonRetryableDisconnect(reason: String): Boolean {
+            val lower = reason.lowercase()
+            return lower.contains("exceeded your current quota") ||
+                lower.contains("resource_exhausted") ||
+                lower.contains("check your plan and billing") ||
+                lower.contains("api key not valid") ||
+                lower.contains("api_key_invalid") ||
+                lower.contains("permission denied")
+        }
 
         internal fun buildWebSocketRequest(apiKey: String): Request =
             Request.Builder()

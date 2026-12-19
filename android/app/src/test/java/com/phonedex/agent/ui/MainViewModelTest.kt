@@ -248,4 +248,12 @@ class MainViewModelTest {
         assertEquals(0f, viewModel.micLevel.value, 0.0001f)
         collector.cancel()
     }
+
+    @Test
+    fun `foreground state delegates to overlay controller`() {
+        viewModel.setAppInForeground(true)
+        verify { overlayController.setAppInForeground(true) }
+        viewModel.setAppInForeground(false)
+        verify { overlayController.setAppInForeground(false) }
+    }
 }

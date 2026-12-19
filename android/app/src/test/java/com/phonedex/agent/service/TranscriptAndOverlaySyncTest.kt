@@ -119,6 +119,28 @@ class TranscriptAndOverlaySyncTest {
     }
 
     @Test
+    fun `finalizing open transcript starts a new bubble on next turn`() {
+        val reducer = TranscriptReducer()
+        val turn1 = reducer.append(emptyList(), "agent", "I'm doing well, thank you for", isFinal = false, nowMs = 1L)!!
+        val (finalizedTurn1, msg) = reducer.finalize(turn1, speaker = "agent", nowMs = 2L)!!
+        assertTrue(msg.isFinal)
+        assertEquals(turn1.single().id, msg.id)
+        assertEquals("I'm doing well, thank you for", msg.text)
+
+        // Second finalize is a no-op
+        assertNull(reducer.finalize(finalizedTurn1, speaker = "agent", nowMs = 3L))
+
+        // Next agent output starts a separate bubble instead of concatenating
+        val turn2 = reducer.append(finalizedTurn1, "agent", "How can I help you out today?", isFinal = false, nowMs = 4L)!!
+        assertEquals(2, turn2.size)
+        assertEquals("I'm doing well, thank you for", turn2[0].text)
+        assertTrue(turn2[0].isFinal)
+        assertEquals("How can I help you out today?", turn2[1].text)
+        assertFalse(turn2[1].isFinal)
+        assertNotEquals(turn2[0].id, turn2[1].id)
+    }
+
+    @Test
     fun `screen summary header omits screen observation revision`() {
         val header = formatScreenSummaryHeader("com.android.settings", 12)
         assertEquals("com.android.settings • 12 elements", header)

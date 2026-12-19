@@ -70,12 +70,30 @@ class FloatingOverlayController @Inject constructor(
     private var muteBtn: Button? = null
     private var controlsListener: ControlsListener? = null
     private var clearAnnotationsRunnable: Runnable? = null
+    private var appInForeground = false
 
     private val _uiModel = MutableStateFlow(OverlayUiModel())
     val uiModel: StateFlow<OverlayUiModel> = _uiModel.asStateFlow()
 
     fun setControlsListener(listener: ControlsListener) {
         controlsListener = listener
+    }
+
+    /**
+     * Suppresses the system floating capsule while PhoneDex itself is in the foreground
+     * so it does not cover the in-app text input bar or bottom navigation bar.
+     */
+    fun setAppInForeground(inForeground: Boolean) {
+        mainHandler.post {
+            if (appInForeground == inForeground) return@post
+            appInForeground = inForeground
+            if (inForeground) {
+                detachCapsuleView()
+            } else if (_uiModel.value.visible && _uiModel.value.usingSystemOverlay) {
+                attachWindowViews()
+                renderCapsule(_uiModel.value)
+            }
+        }
     }
 
     fun showSessionOverlay() {
@@ -85,9 +103,11 @@ class FloatingOverlayController @Inject constructor(
                 visible = true,
                 usingSystemOverlay = hasPerm
             )
-            if (hasPerm) {
+            if (hasPerm && !appInForeground) {
                 attachWindowViews()
                 renderCapsule(_uiModel.value)
+            } else if (hasPerm) {
+                attachAnnotationViewOnly()
             }
         }
     }
@@ -121,8 +141,13 @@ class FloatingOverlayController @Inject constructor(
             )
             _uiModel.value = next
             if (next.visible && next.usingSystemOverlay) {
-                attachWindowViews()
-                renderCapsule(next)
+                if (!appInForeground) {
+                    attachWindowViews()
+                    renderCapsule(next)
+                } else {
+                    attachAnnotationViewOnly()
+                    detachCapsuleView()
+                }
             }
         }
     }
@@ -148,6 +173,30 @@ class FloatingOverlayController @Inject constructor(
         }
     }
 
+    private fun attachAnnotationViewOnly() {
+        if (annotationView != null) return
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val ann = OverlayAnnotationView(context)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        runCatching {
+            windowManager.addView(ann, params)
+            annotationView = ann
+        }
+    }
+
     private fun attachWindowViews() {
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -156,22 +205,7 @@ class FloatingOverlayController @Inject constructor(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        if (annotationView == null) {
-            val ann = OverlayAnnotationView(context)
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                overlayType,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            )
-            runCatching {
-                windowManager.addView(ann, params)
-                annotationView = ann
-            }
-        }
+        attachAnnotationViewOnly()
 
         if (capsuleView == null) {
             val root = buildCapsuleView()
@@ -193,11 +227,15 @@ class FloatingOverlayController @Inject constructor(
         }
     }
 
+    private fun detachCapsuleView() {
+        capsuleView?.let { runCatching { windowManager.removeView(it) } }
+        capsuleView = null
+    }
+
     private fun detachWindowViews() {
         annotationView?.let { runCatching { windowManager.removeView(it) } }
         annotationView = null
-        capsuleView?.let { runCatching { windowManager.removeView(it) } }
-        capsuleView = null
+        detachCapsuleView()
     }
 
     private fun buildCapsuleView(): LinearLayout {

@@ -115,6 +115,27 @@ internal class TranscriptReducer(
         return updated
     }
 
+    /**
+     * Marks the trailing open transcript message as final (optionally only when it
+     * belongs to [speaker]) without altering its ID or text.
+     */
+    fun finalize(
+        current: List<TranscriptMessage>,
+        speaker: String? = null,
+        nowMs: Long
+    ): Pair<List<TranscriptMessage>, TranscriptMessage>? {
+        val last = current.lastOrNull() ?: return null
+        if (last.isFinal) return null
+        if (speaker != null && last.speaker != speaker) return null
+        val finalized = last.copy(isFinal = true, timestampMs = nowMs)
+        val updated = ArrayList<TranscriptMessage>(current.size)
+        for (i in 0 until current.lastIndex) {
+            updated.add(current[i])
+        }
+        updated.add(finalized)
+        return updated to finalized
+    }
+
     companion object {
         const val MAX_TRANSCRIPT_HISTORY = 60
     }
@@ -637,9 +658,11 @@ class AgentOrchestrator @Inject constructor(
                         audioEngine.flushPlayback()
                         sessionEpoch++
                         drainQueuedToolCalls()
+                        finalizeOpenTranscript("agent")
                         rustBridge.interrupt("User voice barge-in")
                     }
                     GeminiLiveEvent.TurnComplete -> {
+                        finalizeOpenTranscript(null)
                         if (_sessionState.value.sessionState == "thinking") {
                             rustBridge.setSessionState("listening")
                         }
@@ -959,6 +982,27 @@ class AgentOrchestrator @Inject constructor(
         if (updated) {
             syncOverlay(force = false, isTranscriptFinal = isFinal)
         }
+    }
+
+    private fun finalizeOpenTranscript(speaker: String?) {
+        val nowMs = System.currentTimeMillis()
+        val finalized = synchronized(transcriptLock) {
+            val (nextList, msg) = transcriptReducer.finalize(
+                current = _sessionState.value.transcripts,
+                speaker = speaker,
+                nowMs = nowMs
+            ) ?: return@synchronized null
+            _sessionState.value = _sessionState.value.copy(transcripts = nextList)
+            msg
+        } ?: return
+        rustBridge.recordTranscript(finalized.speaker, finalized.text, isFinal = true)
+        if (finalized.text.isNotBlank()) {
+            val sid = _sessionState.value.sessionId
+            appScope.launch {
+                historyRepository.saveTurn(sid, finalized.speaker, finalized.text)
+            }
+        }
+        syncOverlay(force = false, isTranscriptFinal = true)
     }
 
     private fun syncOverlay(force: Boolean = true, isTranscriptFinal: Boolean = false) {

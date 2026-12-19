@@ -110,6 +110,10 @@ class MainViewModel @Inject constructor(
         orchestrator.onCapabilitiesChanged()
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        overlayController.setAppInForeground(inForeground)
+    }
+
     fun startLiveSession(withVoice: Boolean = true) = orchestrator.startLiveSession(withVoice)
     fun submitTextInstruction(text: String) = orchestrator.submitTextInstruction(text)
     fun startWakeWordListener() = orchestrator.startWakeWordListener()

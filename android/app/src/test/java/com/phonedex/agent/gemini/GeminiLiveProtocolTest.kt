@@ -287,4 +287,16 @@ class GeminiLiveProtocolTest {
         assertNull(GeminiLiveProtocol.parseServerFrame("{}", json).resumptionHandle)
         assertNotNull(GeminiLiveProtocol.parseServerFrame("{}", json).events)
     }
+
+    @Test
+    fun `quota and billing disconnects are treated as non-retryable`() {
+        assertTrue(
+            GeminiLiveClient.isNonRetryableDisconnect(
+                "Socket closed (1011): You exceeded your current quota, please check your plan and billing details."
+            )
+        )
+        assertTrue(GeminiLiveClient.isNonRetryableDisconnect("RESOURCE_EXHAUSTED"))
+        assertTrue(GeminiLiveClient.isNonRetryableDisconnect("API key not valid"))
+        assertFalse(GeminiLiveClient.isNonRetryableDisconnect("Socket closed (1006): Connection reset"))
+    }
 }

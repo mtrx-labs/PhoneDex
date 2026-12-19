@@ -60,4 +60,31 @@ class MicLevelSmootherTest {
         }
         assertTrue("Expected 10..15 UI updates/sec, got $uiEmissions", uiEmissions in 10..15)
     }
+
+    @Test
+    fun `speaker echo gate suppresses capture during playback and tail on speaker only`() {
+        val gate = SpeakerEchoGate(echoTailMs = 350L)
+
+        // Idle speaker -> open mic
+        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 100L))
+
+        // Playing on built-in speaker -> suppress echo
+        assertTrue(gate.shouldSuppress(isPlaying = true, hasHeadsetOutput = false, nowMs = 200L))
+
+        // Playing with headset/Bluetooth -> keep full-duplex barge-in open
+        assertTrue(!gate.shouldSuppress(isPlaying = true, hasHeadsetOutput = true, nowMs = 200L))
+
+        // Playback ended -> remain suppressed for echo tail window
+        gate.onPlaybackEnded(nowMs = 500L)
+        assertTrue(gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 700L))
+        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = true, nowMs = 700L))
+
+        // After echo tail expires -> open mic again
+        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 850L))
+
+        // Manual flush clears tail immediately
+        gate.onPlaybackEnded(nowMs = 1000L)
+        gate.onPlaybackFlushed()
+        assertTrue(!gate.shouldSuppress(isPlaying = false, hasHeadsetOutput = false, nowMs = 1010L))
+    }
 }
